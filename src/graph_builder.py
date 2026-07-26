@@ -317,10 +317,28 @@ async def ingest_book(
     chunks_count = 0
     try:
         if is_pdf:
-            # PDF → LightRAG FileProcessingPipeline → Docling（pending_parse 由 parse worker 读文件）
+            # PDF → LightRAG FileProcessingPipeline → Docling。
+            # pending_parse 模式下 enqueue 会把 file_paths 规范化为 basename，
+            # parse worker 再用 ``_resolve_source_file_for_parser`` 在一组候选目录
+            # 里找文件——它不会回源 data/books/。故先把 PDF 拷到 LightRAG 的
+            # input 目录（默认 <cwd>/inputs，可被 INPUT_DIR 覆盖）下的
+            # <workspace>/<basename>，让 resolver 命中后由 parse worker 上传给 Docling。
+            import shutil
+
+            from lightrag.utils_pipeline import input_dir_path
+
+            src_path = Path(file_path)
+            if not src_path.is_absolute():
+                src_path = Path.cwd() / src_path
+            dest_dir = Path(input_dir_path()) / fname
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / src_path.name
+            if not dest.exists() or dest.stat().st_size != src_path.stat().st_size:
+                shutil.copy2(src_path, dest)
+            logger.info("PDF 已拷入 LightRAG input 目录：%s", dest)
             await rag.apipeline_enqueue_documents(
                 input="",                                 # pending_parse 允许空内容
-                file_paths=[str(file_path)],
+                file_paths=[src_path.name],               # 传 basename（enqueue 会再 normalize）
                 docs_format="pending_parse",
                 parse_engine="docling",
                 process_options=settings.docling_process_options,  # i/t/e + P 段落语义切分
