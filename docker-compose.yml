@@ -31,7 +31,7 @@ services:
   # 需宿主已装 nvidia-container-toolkit（本机 Runtime: nvidia 已就绪）。
   # 模型由 ollama-pull 服务自动拉取（见下），无需手动 docker pull。
   ollama:
-    image: ollama/ollama:0.5
+    image: ollama/ollama:0.5.0
     container_name: bookgraph-ollama
     ports:
       - "21434:11434"   # 宿主 21434 与 .env 一致；与宿主 Ollama 冲突时停掉宿主那份
@@ -57,7 +57,7 @@ services:
   # 一次性拉取 Qwen 模型（幂等；docker compose up 时自动运行，已存在则秒过）。
   # app 依赖此服务 service_completed_successfully，故模型未就绪前 app 不会启动。
   ollama-pull:
-    image: ollama/ollama:0.5
+    image: ollama/ollama:0.5.0
     depends_on:
       ollama:
         condition: service_healthy
