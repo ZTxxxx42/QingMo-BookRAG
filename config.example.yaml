@@ -41,6 +41,14 @@ chunk_size: 1200
 chunk_overlap: 100
 language: chinese
 
+# ===== 智能解析路由（Docling；LightRAG FileProcessingPipeline v1.5+）=====
+# PDF 走 Docling（GPU 服务，docker-compose 的 docling 容器）做布局/OCR/表格/公式 VLM 级分析；
+# 其它格式回退 legacy 本地抽取。详见 LightRAG docs/FileProcessingPipeline.md。
+# i=图像VLM t=表格VLM e=公式VLM；F/R/V/P=切分策略（四选一，P=段落语义切分）。
+docling_endpoint: http://localhost:5001
+lightrag_parser: "pdf:docling-iteP,*:legacy-R"   # 路由规则：左到右匹配扩展名，首个可用引擎生效
+docling_process_options: iteP                    # SDK 直接传给 pipeline 的选项（双保险）
+
 # ===== 查询 / 检索质量 =====
 top_k: 40
 chunk_top_k: 12

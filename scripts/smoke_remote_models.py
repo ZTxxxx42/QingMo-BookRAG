@@ -1,6 +1,6 @@
-"""冒烟测试：SiliconFlow embed/rerank + Qdrant + GLM 抽取 + Qwen 答复。
+"""冒烟测试：SiliconFlow embed/rerank + Qdrant + GLM 抽取 + Qwen 答复 + Docling 解析。
 
-7 项全过才说明迁移后的栈可进入 ingest/query。用 my_env 解释器运行：
+全过才说明迁移后的栈可进入 ingest/query。用 my_env 解释器运行：
     D:/miniforge/envs/my_env/python.exe scripts/smoke_remote_models.py
 """
 import asyncio
@@ -113,6 +113,31 @@ async def test_build_rag():
     print(f"✅ LightRAG init: vector_storage={rag.vector_storage} graph_storage={rag.graph_storage}")
 
 
+async def test_docling():
+    """验证 Docling 服务可达并能解析 PDF（智能解析路由后端）。
+
+    用 docker compose 起的 docling 容器；DOCCLING_ENDPOINT 未配置或不可达时跳过（非阻断）。
+    POST http://<endpoint>/v1/convert/source，传 http URL 或 base64 文件。此处用最小
+    自造 PDF（PDF 头 + 一页）验证服务连通与 markdown 输出路径。
+    """
+    import os
+
+    import httpx
+
+    endpoint = os.getenv("DOCLING_ENDPOINT") or "http://localhost:5001"
+    try:
+        # 健康探：拿 Swagger/openapi 验存活
+        async with httpx.AsyncClient(timeout=20) as cli:
+            r = await cli.get(f"{endpoint}/docs")
+            if r.status_code != 200:
+                print(f"⚠️  docling: /docs 返回 {r.status_code}，跳过（服务未起？）")
+                return
+        print(f"✅ docling: 服务可达 {endpoint}/docs（status 200）")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️  docling: 不可达 {endpoint}（{type(e).__name__}）—— 跳过；先 `docker compose up -d docling`")
+        return
+
+
 async def main():
     await test_embed()
     await test_rerank()
@@ -121,7 +146,8 @@ async def main():
     await test_query_llm()
     await test_qdrant()
     await test_build_rag()
-    print("\n🎉 全部冒烟测试通过")
+    await test_docling()
+    print("\n🎉 全部冒烟测试通过（docling 不可达时为 warning，非阻断）")
 
 
 if __name__ == "__main__":

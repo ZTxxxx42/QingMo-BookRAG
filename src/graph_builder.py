@@ -249,6 +249,11 @@ def _build_rag(workspace: str = ""):
     os.environ.setdefault("QDRANT_URL", settings.qdrant_url)
     if settings.qdrant_api_key:
         os.environ.setdefault("QDRANT_API_KEY", settings.qdrant_api_key)
+    # 智能解析路由（FileProcessingPipeline）：PDF 走 Docling，其它格式回退 legacy。
+    # LightRAG 在 apipeline_enqueue_documents 时读这些环境变量决定 parse_engine 路由。
+    os.environ.setdefault("LIGHTRAG_PARSER", settings.lightrag_parser)
+    if settings.docling_endpoint:
+        os.environ.setdefault("DOCLING_ENDPOINT", settings.docling_endpoint)
 
     from lightrag import LightRAG
 
@@ -285,23 +290,52 @@ async def ingest_book(
     file_path: str,
     max_chunks: int | None = None,
 ) -> dict:
-    """加载并导入一本书到其独立 workspace（= 文件 basename），返回统计信息。"""
-    text = load_book(file_path)
-    chunks = split_into_chunks(text)
-    if max_chunks:
-        chunks = chunks[:max_chunks]
+    """加载并导入一本书到其独立 workspace（= 文件 basename），返回统计信息。
 
+    PDF 走 LightRAG 的 FileProcessingPipeline（``apipeline_enqueue_documents``），
+    经 ``LIGHTRAG_PARSER`` 路由到 Docling 服务做布局/OCR/表格/公式 VLM 级分析；
+    其它格式（epub/docx/txt/md）保持既有本地抽取 + 字符切块 + ``ainsert`` 路径不变。
+
+    注：``ainsert`` 只接受文本字符串（其 ``file_paths`` 仅用于 citation），无法触发
+    文件解析管线；PDF 必须经 pipeline 入口（``docs_format="pending_parse"``），
+    由 parse worker 按 ``file_paths`` 读文件并按 ``parse_engine`` 路由解析。
+    """
     from pathlib import Path
 
     fname = Path(file_path).name
-    logger.info("ingest 开始: %s（%d chunks, workspace=%s）", fname, len(chunks), fname)
+    is_pdf = Path(file_path).suffix.lower() == ".pdf"
+
+    logger.info(
+        "ingest 开始: %s（workspace=%s, 路径=%s）",
+        fname, fname, "docling pipeline" if is_pdf else "local loader",
+    )
     # 每本书用 basename 作 workspace → Neo4j 独立 label、Qdrant 独立 workspace_id、KV 独立子目录
     # ingest 是重写操作，独占实例（不入池），用完 finalize 避免连接泄漏。
     rag = _build_rag(workspace=fname)
     await rag.initialize_storages()
+    total_chars = 0
+    chunks_count = 0
     try:
-        full_text = "\n\n".join(chunks)
-        await rag.ainsert(full_text, file_paths=[fname])
+        if is_pdf:
+            # PDF → LightRAG FileProcessingPipeline → Docling（pending_parse 由 parse worker 读文件）
+            await rag.apipeline_enqueue_documents(
+                input="",                                 # pending_parse 允许空内容
+                file_paths=[str(file_path)],
+                docs_format="pending_parse",
+                parse_engine="docling",
+                process_options=settings.docling_process_options,  # i/t/e + P 段落语义切分
+            )
+            await rag.apipeline_process_enqueue_documents()
+        else:
+            # 非 PDF → 既有路径：本地抽取 + 字符切块
+            text = load_book(file_path)
+            chunks = split_into_chunks(text)
+            if max_chunks:
+                chunks = chunks[:max_chunks]
+            full_text = "\n\n".join(chunks)
+            total_chars = len(text)
+            chunks_count = len(chunks)
+            await rag.ainsert(full_text, file_paths=[fname])
     finally:
         try:
             await rag.finalize_storages()
@@ -318,8 +352,9 @@ async def ingest_book(
 
     return {
         "file": str(file_path),
-        "total_chars": len(text),
-        "chunks": len(chunks),
+        "total_chars": total_chars,        # PDF 路由到 Docling 时此值为 0（文本由服务端解析）
+        "chunks": chunks_count,           # PDF 路径同上；非 PDF 路径为切块数
         "workspace": fname,
         "working_dir": str(settings.working_dir),
+        "parser": "docling" if is_pdf else "legacy",
     }

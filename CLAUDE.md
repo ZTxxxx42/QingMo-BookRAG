@@ -36,9 +36,11 @@ D:/miniforge/envs/my_env/python.exe main.py stats [--book alice_en.txt]
 D:/miniforge/envs/my_env/python.exe main.py cypher -c "MATCH (n) RETURN labels(n), count(*)"
 
 # 脚本
-D:/miniforge/envs/my_env/python.exe scripts/smoke_remote_models.py  # 冒烟：SiliconFlow 嵌入/重排 + Qdrant + Ollama + LightRAG 构建
+D:/miniforge/envs/my_env/python.exe scripts/smoke_remote_models.py  # 冒烟：SiliconFlow 嵌入/重排 + Qdrant + Ollama + LightRAG 构建 + Docling 可达性
 D:/miniforge/envs/my_env/python.exe scripts/check_model.py           # 验证 .env 的 LLM 端点可达
 D:/miniforge/envs/my_env/python.exe scripts/e2e_test.py              # 导入 alice_en.txt（max 15 chunks）+ 流式查询
+D:/miniforge/envs/my_env/python.exe scripts/make_test_pdf.py            # 生成最小测试 PDF（data/books/_test_smoke.pdf，供 Docling 解析验证）
+D:/miniforge/envs/my_env/python.exe scripts/e2e_pdf_test.py            # PDF ingest 走 Docling 路由 + 流式问答（需先起 docling 容器）
 ```
 
 **pytest 套件**（会话管理 + 纯逻辑层，不依赖外部服务）：
@@ -72,6 +74,8 @@ loader.py ──load_book/split_into_chunks──▶ graph_builder._build_rag() 
                                               │
                               api.py (FastAPI) ── /query /chat /ingest /stats /graph /documents /entities /relations /cypher /config /sessions
 ```
+
+**ingest 按格式分流**（`graph_builder.ingest_book`）：PDF 走 **LightRAG FileProcessingPipeline**（`apipeline_enqueue_documents`，`docs_format="pending_parse"` + `parse_engine="docling"` + `process_options="iteP"`）→ 由 `LIGHTRAG_PARSER` 路由到 **Docling GPU 服务**（容器 `docling`，端口 5001）做布局/OCR/表格/公式 VLM 级分析；非 PDF（epub/docx/txt/md）保持既有 `loader` 本地抽取 + 字符切块 + `ainsert(full_text)` 路径。注：`ainsert` 只接受文本字符串（其 `file_paths` 仅用于 citation），无法触发文件解析管线——PDF 必须经 pipeline 入口。
 
 - `config.py` —— 单一 `Settings` dataclass；取值优先级 **环境变量 > `config.yaml` > 代码默认**（`_cfg()` 辅助函数）。敏感项（`*_api_key`/`neo4j_password`/`qdrant_api_key`）只走环境变量，绝不写入 YAML。`config.yaml` 被 gitignore（本地覆盖）；`config.example.yaml` 是带注释的模板。`settings` 是 import 时构造的单例 → **任何改动都需重启进程才生效**（配置 UI 据此返回 `needs_restart: true`）。`settings.ensure_dirs()` 创建 `working_dir` + `data/books` + `log_dir` + `session_dir`。`NO_PROXY=localhost,127.0.0.1` 在 import 时强制注入（见下）。
 - `src/loader.py` —— 按格式读取（`_read_pdf`/`_read_epub`/`_read_docx`/`_read_plain`）→ `_normalize` → `split_into_chunks`（按字符切，中文友好，不依赖 tokenizer）。`_read_docx` 把段落 + 表格行（制表符分隔）序列化。`resolve_book_path` 把裸文件名映射到 `data/books/`。
@@ -109,6 +113,7 @@ loader.py ──load_book/split_into_chunks──▶ graph_builder._build_rag() 
    - **排队可见化（B4，phase 6）**：`/chat` 在有查询等待时发 `{"type":"queue","ahead":N}`；在飞计数器在 `try/finally` 内，断开干净归零（无 503 雪崩）。范围：仅 `/chat` 流式，不含 `/query`。
 8. **SiliconFlow 重排分数范围**：代码假定 `relevance_score ∈ [0,1]`，对越界值做 sigmoid 归一（原始 logit 兜底）。已冒烟验证在 [0,1]。
 9. **GLM 429**：`LLM_MODEL_MAX_ASYNC=2` + 6 次退避重试。若 429 持续，降到 1。
+10. **智能解析路由（PDF→Docling）**：`LIGHTRAG_PARSER=pdf:docling-iteP,*:legacy-R` 由 `config.py`/`docker-compose.yml` 注入。`ingest_book` 对 PDF 调 `apipeline_enqueue_documents(parse_engine="docling", process_options="iteP")` 触发 LightRAG FileProcessingPipeline，由 parse worker 经 `DOCLING_ENDPOINT` 调 Docling 容器。Docling GPU 版 ingest 期占卡，与 Ollama query 答复分时复用（extract/keyword 走远程 GLM 不占本地 GPU）。`ainsert` 只接文本无法触发管线，故 PDF 必须走 pipeline 入口。CUDA 不是 12.8 或抢显存 OOM 时，改 `docling-serve-cu130` 或退 `docling-serve-cpu`。
 
 ## 端口
 
@@ -118,6 +123,7 @@ loader.py ──load_book/split_into_chunks──▶ graph_builder._build_rag() 
 | FastAPI | 8010 |
 | Neo4j Bolt / Browser | 7687 / 7474 |
 | Qdrant HTTP / gRPC | 16333 / 16334 |
+| Docling Serve（PDF 智能解析，GPU） | 5001 |
 
 ## 重新导入
 

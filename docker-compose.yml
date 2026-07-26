@@ -66,6 +66,28 @@ services:
     entrypoint: ["ollama", "pull", "qwen2.5:7b-instruct"]
     restart: "no"
 
+  # ============ PDF 智能解析：Docling Serve（GPU）============
+  # LightRAG v1.5+ 的 FileProcessingPipeline 经 DOCLING_ENDPOINT 调用此服务，
+  # 对扫描页/表格/公式/图表做布局+OCR+VLM 级分析。GPU 版 ingest 期占卡；
+  # 与 Ollama 分时复用（ingest 期一般无 query）。CUDA 不是 12.8 或抢显存时
+  # 可改 docling-serve-cu130 或回退 docling-serve-cpu（VLM 慢但不占 GPU）。
+  docling:
+    image: ghcr.io/docling-project/docling-serve-cu128:v1.18.0   # linux/amd64 only
+    container_name: bookgraph-docling
+    ports:
+      - "5001:5001"
+    environment:
+      - DOCLING_SERVE_ENABLE_UI=1
+      - DOCLING_DO_OCR=true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
   # ============ 应用：FastAPI（自构建）============
   app:
     build: .
@@ -80,6 +102,9 @@ services:
       QDRANT_URL: http://qdrant:6333
       NEO4J_URI: bolt://neo4j:7687
       QUERY_LLM_BASE_URL: http://ollama:11434/v1
+      # 智能解析路由：PDF 走 Docling（容器内服务名），其它格式回退 legacy。
+      DOCLING_ENDPOINT: http://docling:5001
+      LIGHTRAG_PARSER: "pdf:docling-iteP,*:legacy-R"
       HOST: "0.0.0.0"
     depends_on:
       neo4j:
@@ -90,6 +115,8 @@ services:
         condition: service_healthy
       ollama-pull:
         condition: service_completed_successfully
+      docling:
+        condition: service_started
     volumes:
       - ./rag_storage:/app/rag_storage     # KV + doc_status（已导入图谱持久化）
       - ./data:/app/data                   # 书籍文件

@@ -120,6 +120,18 @@ class Settings:
     chunk_overlap: int = field(default_factory=lambda: _cfg("CHUNK_OVERLAP", "chunk_overlap", 100, int))
     language: str = field(default_factory=lambda: _cfg("LANGUAGE", "language", "chinese"))
 
+    # --- 智能解析路由（LightRAG FileProcessingPipeline，v1.5+）---
+    # PDF 走 Docling（GPU 服务），其它格式回退 legacy。详见 LightRAG docs/FileProcessingPipeline.md。
+    # 选项后缀：i=图像 VLM, t=表格 VLM, e=公式 VLM; F/R/V/P=切分策略（四选一）。
+    # LightRAG 的 FileProcessingPipeline 在 ainsert/pipeline 时读这两个环境变量决定路由。
+    lightrag_parser: str = field(default_factory=lambda: _cfg(
+        "LIGHTRAG_PARSER", "lightrag_parser", "pdf:docling-iteP,*:legacy-R"))
+    docling_endpoint: str | None = field(default_factory=lambda: _cfg(
+        "DOCLING_ENDPOINT", "docling_endpoint", "http://localhost:5001"))
+    # SDK 侧直接传 pipeline 的选项与引擎（绕开/强化 LIGHTRAG_PARSER 路由）。
+    docling_process_options: str = field(default_factory=lambda: _cfg(
+        "DOCLING_PROCESS_OPTIONS", "docling_process_options", "iteP"))
+
     # --- 查询 / 检索质量（QueryParam 旋钮，显式传入 LightRAG）---
     # 实体/关系召回数；小库可下调。
     top_k: int = field(default_factory=lambda: _cfg("TOP_K", "top_k", 40, int))
@@ -226,6 +238,7 @@ CONFIG_GROUPS: list[tuple[str, list[str]]] = [
     ("向量库 Qdrant", ["qdrant_url", "qdrant_api_key"]),
     ("Neo4j", ["neo4j_uri", "neo4j_username", "neo4j_password"]),
     ("存储 / 分块", ["working_dir", "chunk_size", "chunk_overlap", "language"]),
+    ("智能解析路由（Docling）", ["docling_endpoint", "lightrag_parser", "docling_process_options"]),
     ("查询 / 检索质量", ["top_k", "chunk_top_k", "min_rerank_score", "include_references", "response_type"]),
     ("Query 容错护栏（A1）", ["min_hit_count", "hard_refuse_threshold", "hard_refuse_answer"]),
     ("LLM 鲁棒性 + SSE/CORS（A2/A4）", ["llm_timeout", "query_llm_timeout", "stream_first_token_timeout", "stream_heartbeat_interval", "cors_origins"]),
