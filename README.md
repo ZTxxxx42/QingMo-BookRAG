@@ -1,4 +1,4 @@
-# 书阁 · Book Q&A Assistant
+# 青墨书斋 · QingMo-BookRAG
 
 将一整本书自动转化为可交互的**知识图谱 + 混合检索引擎**：基于 **LightRAG** 抽取实体与关系，结合**图谱推理 + 向量召回 + 本地 SQLite FTS5 BM25 二跳补强**，并提供一体化的阅读问答、知识图谱探索与可视化配置中心。
 
@@ -35,8 +35,8 @@
 ### 1. 准备环境与配置文件
 
 ```bash
-git clone https://github.com/ZTxxxx42/Book-Q-A-Assistant.git
-cd Book-Q-A-Assistant
+git clone https://github.com/ZTxxxx42/QingMo-BookRAG.git
+cd QingMo-BookRAG
 cp .env.example .env
 ```
 
@@ -104,7 +104,7 @@ pytest -v
 ## 目录结构
 
 ```
-Book-Q-A-Assistant/
+QingMo-BookRAG/
 ├── config.py                  # 配置单例、分组快照与 .env 密钥安全写入
 ├── main.py                    # Click CLI 入口
 ├── serve.py                   # 带统一滚动日志的 Uvicorn 启动入口
