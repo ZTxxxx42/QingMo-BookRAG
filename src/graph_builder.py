@@ -354,6 +354,13 @@ async def ingest_book(
             total_chars = len(text)
             chunks_count = len(chunks)
             await rag.ainsert(full_text, file_paths=[fname])
+            # SAG 启发：同步构建零 LLM 成本的毫秒级本地 FTS5 BM25 索引
+            try:
+                from src.bm25_index import index_book_chunks
+
+                index_book_chunks(fname, chunks)
+            except Exception as e:
+                logger.warning("BM25 索引构建失败（不影响主图谱）: %r", e)
     finally:
         try:
             await rag.finalize_storages()

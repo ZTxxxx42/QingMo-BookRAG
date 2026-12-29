@@ -157,6 +157,10 @@ class Settings:
     # A3 查询改写/分解总开关：False 时跳过 GLM 改写（指代消解）与分解（拆子问题），
     # 直接用原 question 检索。慢路径排查时可临时关闭以加速首响应。
     enable_query_rewrite: bool = field(default_factory=lambda: _cfg("ENABLE_QUERY_REWRITE", "enable_query_rewrite", False, bool))
+    # SAG 启发：本地 FTS5 BM25 证据补强总开关（低命中或开启 deep_search 时生效）。
+    enable_bm25_supplement: bool = field(default_factory=lambda: _cfg("ENABLE_BM25_SUPPLEMENT", "enable_bm25_supplement", True, bool))
+    # 前端文件上传体积上限（MB）。
+    max_upload_size_mb: int = field(default_factory=lambda: _cfg("MAX_UPLOAD_SIZE_MB", "max_upload_size_mb", 100, int))
 
     # --- LLM 调用鲁棒性（A2）+ SSE/CORS（A4）---
     # GLM（抽取/关键词）单次请求超时（秒）。
@@ -240,10 +244,10 @@ CONFIG_GROUPS: list[tuple[str, list[str]]] = [
     ("存储 / 分块", ["working_dir", "chunk_size", "chunk_overlap", "language"]),
     ("智能解析路由（Docling）", ["docling_endpoint", "lightrag_parser", "docling_process_options"]),
     ("查询 / 检索质量", ["top_k", "chunk_top_k", "min_rerank_score", "include_references", "response_type"]),
-    ("Query 容错护栏（A1）", ["min_hit_count", "hard_refuse_threshold", "hard_refuse_answer"]),
+    ("Query 容错护栏（A1）", ["min_hit_count", "hard_refuse_threshold", "hard_refuse_answer", "enable_query_rewrite", "enable_bm25_supplement"]),
     ("LLM 鲁棒性 + SSE/CORS（A2/A4）", ["llm_timeout", "query_llm_timeout", "stream_first_token_timeout", "stream_heartbeat_interval", "cors_origins"]),
     ("日志", ["log_level", "log_dir"]),
-    ("输入校验（A0）", ["max_question_length", "max_book_name_length", "max_history_turns"]),
+    ("输入校验（A0）", ["max_question_length", "max_book_name_length", "max_history_turns", "max_upload_size_mb"]),
     ("并发硬化（B0/B1/B2）", ["rag_pool_size", "global_extract_concurrency", "global_keyword_concurrency", "global_query_concurrency", "global_embedding_concurrency", "global_rerank_concurrency", "max_concurrent_requests", "max_concurrent_ingest", "query_overall_timeout", "task_ttl"]),
     ("会话存储", ["session_dir", "session_title_length"]),
 ]
