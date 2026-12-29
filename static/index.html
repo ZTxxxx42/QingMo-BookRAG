@@ -333,7 +333,13 @@
       </div>
 
       <div class="tab-pane" id="pane-docs">
-        <h2>导入新书</h2>
+        <h2>上传并导入新书</h2>
+        <div id="upload-zone" style="border:1.5px dashed var(--border);border-radius:8px;padding:14px 12px;text-align:center;cursor:pointer;margin-bottom:12px;transition:border-color .2s,background .2s;">
+          <input type="file" id="doc-upload-input" accept=".pdf,.epub,.docx,.txt,.md" style="display:none;" />
+          <div style="font-size:13px;color:var(--text);">📂 拖拽书籍到此处，或点击选择文件</div>
+          <div class="muted" id="upload-status" style="margin-top:4px;font-size:11px;">支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图</div>
+        </div>
+        <h2>手动导入（已有文件）</h2>
         <div style="display:flex;gap:8px;margin-bottom:14px;">
           <input type="text" id="doc-file" placeholder="data/books 下文件名" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 11px;font-size:13px;" />
           <button class="secondary sm" id="doc-ingest">导入</button>
@@ -380,6 +386,9 @@
         <option value="global">global</option>
         <option value="naive">naive</option>
       </select>
+      <label title="SAG 启发：启用本地 BM25 多轮证据补强" style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;">
+        <input type="checkbox" id="q-deep" /> 深度追查
+      </label>
       <input type="text" id="q-input" placeholder="基于当前书籍图谱提问…" />
       <button id="q-btn">💬 提问</button>
       <button class="secondary" id="q-clear">清空对话</button>
@@ -819,6 +828,7 @@ async function askQuestion() {
   const q = document.getElementById("q-input").value.trim();
   if (!q) return;
   const mode = document.getElementById("q-mode").value;
+  const deepSearch = !!document.getElementById("q-deep")?.checked;
   const book = currentBookOrWarn(); if (!book) return;
   // 无当前会话则自动新建一个
   if (!currentSessionId) { if (!(await newSession())) return; }
@@ -831,7 +841,7 @@ async function askQuestion() {
   try {
     const resp = await fetch(API + "/chat", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ question: q, mode, history: chatHistory, book, session_id: currentSessionId, user_id: userId })
+      body: JSON.stringify({ question: q, mode, history: chatHistory, book, deep_search: deepSearch, session_id: currentSessionId, user_id: userId })
     });
     if (!resp.ok) { els.content.textContent = "请求失败：" + resp.status; return; }
 
@@ -897,6 +907,48 @@ document.getElementById("s-del").onclick = deleteSession;
 sSelect.onchange = () => selectSession(sSelect.value);
 document.getElementById("doc-ingest").onclick = () => ingestFile(false);
 document.getElementById("doc-upsert").onclick = () => ingestFile(true);
+
+// ---------- 拖拽 / 选择文件上传 ----------
+const uploadZone = document.getElementById("upload-zone");
+const uploadInput = document.getElementById("doc-upload-input");
+const uploadStatus = document.getElementById("upload-status");
+
+async function uploadBookFile(file) {
+  if (!file) return;
+  uploadStatus.textContent = `正在上传 ${file.name}…`;
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("auto_ingest", "true");
+  try {
+    const r = await fetch(API + "/documents/upload", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) {
+      uploadStatus.textContent = "支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图";
+      toast(data.detail || "上传失败", "error");
+      return;
+    }
+    toast(`已上传 ${data.filename}，后台开始建图…`, "ok");
+    uploadStatus.textContent = `已上传 ${data.filename}，正在构建知识图谱与 BM25 索引…`;
+    if (data.task_id && typeof pollTask === "function") {
+      pollTask(data.task_id, data.filename);
+    } else {
+      loadDocs();
+    }
+  } catch (e) {
+    uploadStatus.textContent = "支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图";
+    toast("上传失败：" + e, "error");
+  }
+}
+
+uploadZone.onclick = () => uploadInput.click();
+uploadInput.onchange = () => { if (uploadInput.files[0]) uploadBookFile(uploadInput.files[0]); uploadInput.value = ""; };
+uploadZone.addEventListener("dragover", e => { e.preventDefault(); uploadZone.style.borderColor = "var(--accent)"; });
+uploadZone.addEventListener("dragleave", () => { uploadZone.style.borderColor = "var(--border)"; });
+uploadZone.addEventListener("drop", e => {
+  e.preventDefault();
+  uploadZone.style.borderColor = "var(--border)";
+  if (e.dataTransfer.files[0]) uploadBookFile(e.dataTransfer.files[0]);
+});
 document.getElementById("cypher-run").onclick = runCypher;
 document.getElementById("cypher-input").addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) runCypher();
