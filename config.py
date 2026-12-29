@@ -102,12 +102,18 @@ class Settings:
     rerank_base_url: str | None = field(default_factory=lambda: _cfg("RERANK_BASE_URL", "rerank_base_url", None))
     enable_rerank: bool = field(default_factory=lambda: _cfg("ENABLE_RERANK", "enable_rerank", True, bool))
 
-    # --- 向量库：Qdrant（Docker 容器，真 cosine）---
+    # --- 存储层收敛配置（图数据库 + 向量存储）---
+    # 图存储：MemgraphStorage（默认，轻量 C++ 内存图引擎，Bolt/Cypher 兼容）或 Neo4JStorage（磁盘溢出大图）
+    graph_storage: str = field(default_factory=lambda: _cfg("GRAPH_STORAGE", "graph_storage", "MemgraphStorage"))
+    # 向量存储：NanoVectorDBStorage（默认，零容器本地文件，收敛架构）或 QdrantVectorDBStorage（独立服务）
+    vector_storage: str = field(default_factory=lambda: _cfg("VECTOR_STORAGE", "vector_storage", "NanoVectorDBStorage"))
+
+    # --- 向量库：Qdrant（可选，vector_storage=QdrantVectorDBStorage 时生效）---
     # LightRAG 的 QdrantVectorDBStorage 从 QDRANT_URL / QDRANT_API_KEY 环境变量读取连接。
     qdrant_url: str = field(default_factory=lambda: _cfg("QDRANT_URL", "qdrant_url", "http://localhost:16333"))
     qdrant_api_key: str | None = field(default_factory=lambda: os.getenv("QDRANT_API_KEY") or None)
 
-    # --- Neo4j ---
+    # --- 图数据库（Bolt 协议：Memgraph / Neo4j 通用）---
     neo4j_uri: str = field(default_factory=lambda: _cfg("NEO4J_URI", "neo4j_uri", "bolt://localhost:7687"))
     neo4j_username: str = field(default_factory=lambda: _cfg("NEO4J_USERNAME", "neo4j_username", "neo4j"))
     neo4j_password: str = field(default_factory=lambda: os.getenv("NEO4J_PASSWORD", "bookgraph123"))
@@ -120,14 +126,15 @@ class Settings:
     chunk_overlap: int = field(default_factory=lambda: _cfg("CHUNK_OVERLAP", "chunk_overlap", 100, int))
     language: str = field(default_factory=lambda: _cfg("LANGUAGE", "language", "chinese"))
 
-    # --- 智能解析路由（LightRAG FileProcessingPipeline，v1.5+）---
-    # PDF 走 Docling（GPU 服务），其它格式回退 legacy。详见 LightRAG docs/FileProcessingPipeline.md。
-    # 选项后缀：i=图像 VLM, t=表格 VLM, e=公式 VLM; F/R/V/P=切分策略（四选一）。
-    # LightRAG 的 FileProcessingPipeline 在 ainsert/pipeline 时读这两个环境变量决定路由。
+    # --- PDF / OCR 智能解析路由（用户可在配置中心自由切换）---
+    # legacy（本地 pypdf，零显存最快）/ docling（VLM+OCR 表格公式）/ mineru（中文学术排版强化）
+    pdf_parser_engine: str = field(default_factory=lambda: _cfg("PDF_PARSER_ENGINE", "pdf_parser_engine", "legacy"))
     lightrag_parser: str = field(default_factory=lambda: _cfg(
         "LIGHTRAG_PARSER", "lightrag_parser", "pdf:docling-iteP,*:legacy-R"))
     docling_endpoint: str | None = field(default_factory=lambda: _cfg(
         "DOCLING_ENDPOINT", "docling_endpoint", "http://localhost:5001"))
+    mineru_endpoint: str | None = field(default_factory=lambda: _cfg(
+        "MINERU_ENDPOINT", "mineru_endpoint", None))
     # SDK 侧直接传 pipeline 的选项与引擎（绕开/强化 LIGHTRAG_PARSER 路由）。
     docling_process_options: str = field(default_factory=lambda: _cfg(
         "DOCLING_PROCESS_OPTIONS", "docling_process_options", "iteP"))
@@ -235,14 +242,13 @@ _SECRET_FIELDS = {
 
 # 按 12 分组组织字段（label, [field_names]），用于配置 UI 渲染。
 CONFIG_GROUPS: list[tuple[str, list[str]]] = [
-    ("LLM 抽取（GLM-4.7）", ["llm_binding", "llm_api_key", "llm_base_url", "llm_model", "llm_streaming", "llm_model_max_async"]),
-    ("Query LLM 答复（Ollama Qwen）", ["query_llm_api_key", "query_llm_base_url", "query_llm_model", "query_llm_streaming", "query_llm_model_max_async"]),
-    ("Embedding（bge-m3）", ["embedding_binding", "embedding_api_key", "embedding_base_url", "embedding_model", "embedding_dim"]),
-    ("Rerank（bge-reranker）", ["rerank_model", "rerank_api_key", "rerank_base_url", "enable_rerank"]),
-    ("向量库 Qdrant", ["qdrant_url", "qdrant_api_key"]),
-    ("Neo4j", ["neo4j_uri", "neo4j_username", "neo4j_password"]),
+    ("LLM 抽取（Entity Extraction）", ["llm_binding", "llm_api_key", "llm_base_url", "llm_model", "llm_streaming", "llm_model_max_async"]),
+    ("Query LLM 答复（Answer Generation）", ["query_llm_api_key", "query_llm_base_url", "query_llm_model", "query_llm_streaming", "query_llm_model_max_async"]),
+    ("Embedding（向量嵌入）", ["embedding_binding", "embedding_api_key", "embedding_base_url", "embedding_model", "embedding_dim"]),
+    ("Rerank（重排模型）", ["rerank_model", "rerank_api_key", "rerank_base_url", "enable_rerank"]),
+    ("存储层架构（图谱 + 向量）", ["graph_storage", "vector_storage", "neo4j_uri", "neo4j_username", "neo4j_password", "qdrant_url", "qdrant_api_key"]),
     ("存储 / 分块", ["working_dir", "chunk_size", "chunk_overlap", "language"]),
-    ("智能解析路由（Docling）", ["docling_endpoint", "lightrag_parser", "docling_process_options"]),
+    ("PDF / OCR 智能解析", ["pdf_parser_engine", "docling_endpoint", "mineru_endpoint", "lightrag_parser", "docling_process_options"]),
     ("查询 / 检索质量", ["top_k", "chunk_top_k", "min_rerank_score", "include_references", "response_type"]),
     ("Query 容错护栏（A1）", ["min_hit_count", "hard_refuse_threshold", "hard_refuse_answer", "enable_query_rewrite", "enable_bm25_supplement"]),
     ("LLM 鲁棒性 + SSE/CORS（A2/A4）", ["llm_timeout", "query_llm_timeout", "stream_first_token_timeout", "stream_heartbeat_interval", "cors_origins"]),
@@ -251,6 +257,16 @@ CONFIG_GROUPS: list[tuple[str, list[str]]] = [
     ("并发硬化（B0/B1/B2）", ["rag_pool_size", "global_extract_concurrency", "global_keyword_concurrency", "global_query_concurrency", "global_embedding_concurrency", "global_rerank_concurrency", "max_concurrent_requests", "max_concurrent_ingest", "query_overall_timeout", "task_ttl"]),
     ("会话存储", ["session_dir", "session_title_length"]),
 ]
+
+# 字段名 → .env 环境变量名映射（仅供安全写入 .env 使用）
+_SECRET_ENV_MAP = {
+    "llm_api_key": "LLM_API_KEY",
+    "query_llm_api_key": "QUERY_LLM_API_KEY",
+    "embedding_api_key": "EMBEDDING_API_KEY",
+    "rerank_api_key": "RERANK_API_KEY",
+    "qdrant_api_key": "QDRANT_API_KEY",
+    "neo4j_password": "NEO4J_PASSWORD",
+}
 
 # 字段名 → 类型 cast（按当前 settings 值推断；bool 必须在 int 前判断）。
 def _cast_for(name: str):
@@ -265,23 +281,71 @@ def _cast_for(name: str):
 
 
 def get_config_snapshot() -> dict:
-    """返回分组配置快照：{groups: [{label, fields: [{name, value, is_secret, type}]}], needs_restart: true}。
+    """返回分组配置快照：{groups, values, secret_status, needs_restart}。
 
-    敏感字段 value 固定 ``"***"``。Path 字段转字符串展示。
+    敏感字段 value 固定 ``"***"``，绝不明文回传前端；额外提供 ``secret_status`` 告知是否已配置。
     """
     groups = []
+    values: dict = {}
+    secret_status: dict[str, bool] = {}
     for label, names in CONFIG_GROUPS:
         fields = []
         for name in names:
             is_secret = name in _SECRET_FIELDS
+            raw_v = getattr(settings, name)
             if is_secret:
                 value = "***"
+                configured = bool(raw_v) and not str(raw_v).startswith("sk-YOUR_")
+                secret_status[name] = configured
             else:
-                v = getattr(settings, name)
-                value = str(v) if isinstance(v, Path) else ("" if v is None else v)
-            fields.append({"name": name, "value": value, "is_secret": is_secret, "type": _cast_for(name).__name__})
+                value = str(raw_v) if isinstance(raw_v, Path) else ("" if raw_v is None else raw_v)
+                values[name] = value
+            fields.append({
+                "name": name,
+                "value": value,
+                "is_secret": is_secret,
+                "configured": secret_status.get(name, True),
+                "type": _cast_for(name).__name__,
+            })
         groups.append({"label": label, "fields": fields})
-    return {"groups": groups, "needs_restart": True}
+    return {
+        "groups": groups,
+        "values": values,
+        "secret_status": secret_status,
+        "needs_restart": True,
+    }
+
+
+def save_secret_updates(secrets: dict) -> dict:
+    """将敏感字段安全写回本地 .env 文件（绝不写入 config.yaml），同时刷新当前进程 env 与 settings。"""
+    env_file = PROJECT_ROOT / ".env"
+    lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
+
+    saved, skipped = [], []
+    for name, raw_val in secrets.items():
+        if name not in _SECRET_ENV_MAP:
+            skipped.append(name)
+            continue
+        val = str(raw_val or "").strip()
+        if not val or val == "***":
+            skipped.append(name)
+            continue
+        env_key = _SECRET_ENV_MAP[name]
+        updated = False
+        for i, line in enumerate(lines):
+            if line.strip().startswith(f"{env_key}="):
+                lines[i] = f"{env_key}={val}"
+                updated = True
+                break
+        if not updated:
+            lines.append(f"{env_key}={val}")
+        os.environ[env_key] = val
+        setattr(settings, name, val)
+        saved.append(name)
+
+    if saved:
+        env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"saved": saved, "skipped": skipped, "needs_restart": True}
 
 
 def save_config_updates(updates: dict) -> dict:

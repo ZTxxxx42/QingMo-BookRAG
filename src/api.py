@@ -84,8 +84,14 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 @app.get("/")
 async def index():
-    """返回可视化页面。"""
+    """返回可视化主页面。"""
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/settings")
+async def settings_page():
+    """返回独立的可视化模型、OCR 与存储配置中心 GUI。"""
+    return FileResponse(STATIC_DIR / "settings.html")
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

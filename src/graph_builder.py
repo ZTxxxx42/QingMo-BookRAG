@@ -242,18 +242,23 @@ def _build_rag(workspace: str = ""):
 
     _enforce_response_language()
 
-    # LightRAG 后端从环境变量读取连接信息
+    # LightRAG 后端从环境变量读取连接信息（Memgraph 与 Neo4j 均兼容 Bolt）
     os.environ.setdefault("NEO4J_URI", settings.neo4j_uri)
     os.environ.setdefault("NEO4J_USERNAME", settings.neo4j_username)
     os.environ.setdefault("NEO4J_PASSWORD", settings.neo4j_password)
-    os.environ.setdefault("QDRANT_URL", settings.qdrant_url)
-    if settings.qdrant_api_key:
-        os.environ.setdefault("QDRANT_API_KEY", settings.qdrant_api_key)
-    # 智能解析路由（FileProcessingPipeline）：PDF 走 Docling，其它格式回退 legacy。
-    # LightRAG 在 apipeline_enqueue_documents 时读这些环境变量决定 parse_engine 路由。
+    os.environ.setdefault("MEMGRAPH_URI", settings.neo4j_uri)
+    os.environ.setdefault("MEMGRAPH_USERNAME", settings.neo4j_username)
+    os.environ.setdefault("MEMGRAPH_PASSWORD", settings.neo4j_password)
+    if settings.vector_storage == "QdrantVectorDBStorage":
+        os.environ.setdefault("QDRANT_URL", settings.qdrant_url)
+        if settings.qdrant_api_key:
+            os.environ.setdefault("QDRANT_API_KEY", settings.qdrant_api_key)
+    # 智能解析路由（FileProcessingPipeline）
     os.environ.setdefault("LIGHTRAG_PARSER", settings.lightrag_parser)
     if settings.docling_endpoint:
         os.environ.setdefault("DOCLING_ENDPOINT", settings.docling_endpoint)
+    if settings.mineru_endpoint:
+        os.environ.setdefault("MINERU_ENDPOINT", settings.mineru_endpoint)
 
     from lightrag import LightRAG
 
@@ -264,11 +269,11 @@ def _build_rag(workspace: str = ""):
     return LightRAG(
         working_dir=str(settings.working_dir),
         workspace=workspace,                       # 每书独立 workspace = 独立图谱
-        llm_model_func=_make_glm_func(),          # base = GLM（extract / keyword 角色）
+        llm_model_func=_make_glm_func(),          # base = 抽取/关键词模型
         llm_model_name=settings.llm_model,
         embedding_func=make_embedding_func(),
-        graph_storage="Neo4JStorage",              # 图存储：Neo4j
-        vector_storage="QdrantVectorDBStorage",    # 向量存储：Qdrant（Docker，真 cosine）
+        graph_storage=settings.graph_storage,      # 可切换 MemgraphStorage / Neo4JStorage
+        vector_storage=settings.vector_storage,    # 可切换 NanoVectorDBStorage / QdrantVectorDBStorage
         rerank_model_func=make_reranker_func(),
         chunk_token_size=settings.chunk_size,
         chunk_overlap_token_size=settings.chunk_overlap,
@@ -304,25 +309,21 @@ async def ingest_book(
 
     fname = Path(file_path).name
     is_pdf = Path(file_path).suffix.lower() == ".pdf"
+    pdf_engine = (settings.pdf_parser_engine or "legacy").lower()
+    use_pipeline_ocr = is_pdf and pdf_engine in ("docling", "mineru")
 
     logger.info(
         "ingest 开始: %s（workspace=%s, 路径=%s）",
-        fname, fname, "docling pipeline" if is_pdf else "local loader",
+        fname, fname, f"{pdf_engine} pipeline" if use_pipeline_ocr else "local loader",
     )
-    # 每本书用 basename 作 workspace → Neo4j 独立 label、Qdrant 独立 workspace_id、KV 独立子目录
+    # 每本书用 basename 作 workspace → 独立图 label、独立向量命名空间、独立 KV 子目录
     # ingest 是重写操作，独占实例（不入池），用完 finalize 避免连接泄漏。
     rag = _build_rag(workspace=fname)
     await rag.initialize_storages()
     total_chars = 0
     chunks_count = 0
     try:
-        if is_pdf:
-            # PDF → LightRAG FileProcessingPipeline → Docling。
-            # pending_parse 模式下 enqueue 会把 file_paths 规范化为 basename，
-            # parse worker 再用 ``_resolve_source_file_for_parser`` 在一组候选目录
-            # 里找文件——它不会回源 data/books/。故先把 PDF 拷到 LightRAG 的
-            # input 目录（默认 <cwd>/inputs，可被 INPUT_DIR 覆盖）下的
-            # <workspace>/<basename>，让 resolver 命中后由 parse worker 上传给 Docling。
+        if use_pipeline_ocr:
             import shutil
 
             from lightrag.utils_pipeline import input_dir_path
@@ -335,13 +336,13 @@ async def ingest_book(
             dest = dest_dir / src_path.name
             if not dest.exists() or dest.stat().st_size != src_path.stat().st_size:
                 shutil.copy2(src_path, dest)
-            logger.info("PDF 已拷入 LightRAG input 目录：%s", dest)
+            logger.info("PDF 已拷入 LightRAG input 目录：%s (engine=%s)", dest, pdf_engine)
             await rag.apipeline_enqueue_documents(
-                input="",                                 # pending_parse 允许空内容
-                file_paths=[src_path.name],               # 传 basename（enqueue 会再 normalize）
+                input="",
+                file_paths=[src_path.name],
                 docs_format="pending_parse",
-                parse_engine="docling",
-                process_options=settings.docling_process_options,  # i/t/e + P 段落语义切分
+                parse_engine=pdf_engine,
+                process_options=settings.docling_process_options,
             )
             await rag.apipeline_process_enqueue_documents()
         else:

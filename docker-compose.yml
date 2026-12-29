@@ -1,8 +1,31 @@
+# 收敛后的 Docker Compose 编排：
+# 默认启动（docker compose up -d）仅拉起 2 个轻量容器：
+#   1) memgraph（轻量 C++ 内存图引擎，Bolt/Cypher 兼容，内存占用仅为 Neo4j 约 1/4）
+#   2) app（FastAPI + 本地零容器 NanoVectorDB + SQLite 会话/任务 + SQLite FTS5 BM25）
+#
+# 按需启用可选组件（通过 --profile）：
+#   - 本地 Ollama 答复模型：   docker compose --profile ollama up -d
+#   - Docling GPU PDF 解析：   docker compose --profile docling up -d
+#   - 独立 Qdrant 向量库：     docker compose --profile qdrant up -d
+#   - 传统 Neo4j 图数据库：    docker compose --profile neo4j up -d
+
 services:
-  # ============ 图数据库 ============
+  # ============ 默认图数据库：Memgraph（轻量 C++ 内存图，Bolt/Cypher 兼容）============
+  memgraph:
+    image: memgraph/memgraph-mage:latest
+    container_name: bookgraph-memgraph
+    ports:
+      - "7687:7687"   # Bolt（与 Neo4j 同协议）
+      - "7444:7444"   # 日志/监控
+    volumes:
+      - memgraph_data:/var/lib/memgraph
+    restart: unless-stopped
+
+  # ============ 可选图数据库：Neo4j（超内存大图磁盘溢出，--profile neo4j）============
   neo4j:
     image: neo4j:5.20
     container_name: bookgraph-neo4j
+    profiles: ["neo4j"]
     ports:
       - "7474:7474"   # HTTP / Browser
       - "7687:7687"   # Bolt
@@ -16,25 +39,25 @@ services:
       - neo4j_logs:/logs
     restart: unless-stopped
 
-  # ============ 向量库 ============
+  # ============ 可选向量库：Qdrant（高并发/大规模场景，--profile qdrant）============
   qdrant:
     image: qdrant/qdrant:v1.12.4
     container_name: bookgraph-qdrant
+    profiles: ["qdrant"]
     ports:
-      - "16333:6333"   # HTTP / REST（宿主 16333 避开 Windows 保留端口段）
-      - "16334:6334"   # gRPC
+      - "16333:6333"
+      - "16334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     restart: unless-stopped
 
-  # ============ 答复 LLM：Ollama + Qwen2.5（GPU 直通）============
-  # 需宿主已装 nvidia-container-toolkit（本机 Runtime: nvidia 已就绪）。
-  # 模型由 ollama-pull 服务自动拉取（见下），无需手动 docker pull。
+  # ============ 可选本地答复 LLM：Ollama + Qwen2.5（--profile ollama）============
   ollama:
     image: ollama/ollama:0.5.0
     container_name: bookgraph-ollama
+    profiles: ["ollama"]
     ports:
-      - "21434:11434"   # 宿主 21434 与 .env 一致；与宿主 Ollama 冲突时停掉宿主那份
+      - "21434:11434"
     volumes:
       - ollama_data:/root/.ollama
     deploy:
@@ -44,8 +67,6 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    # 健康检查只验证 Ollama 进程存活（不含模型存在性）；
-    # 模型就绪由 ollama-pull 保证，app 依赖 ollama-pull 完成后才启动。
     healthcheck:
       test: ["CMD-SHELL", "ollama list || exit 1"]
       interval: 10s
@@ -54,10 +75,9 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # 一次性拉取 Qwen 模型（幂等；docker compose up 时自动运行，已存在则秒过）。
-  # app 依赖此服务 service_completed_successfully，故模型未就绪前 app 不会启动。
   ollama-pull:
     image: ollama/ollama:0.5.0
+    profiles: ["ollama"]
     depends_on:
       ollama:
         condition: service_healthy
@@ -66,14 +86,11 @@ services:
     entrypoint: ["ollama", "pull", "qwen2.5:7b-instruct"]
     restart: "no"
 
-  # ============ PDF 智能解析：Docling Serve（GPU）============
-  # LightRAG v1.5+ 的 FileProcessingPipeline 经 DOCLING_ENDPOINT 调用此服务，
-  # 对扫描页/表格/公式/图表做布局+OCR+VLM 级分析。GPU 版 ingest 期占卡；
-  # 与 Ollama 分时复用（ingest 期一般无 query）。CUDA 不是 12.8 或抢显存时
-  # 可改 docling-serve-cu130 或回退 docling-serve-cpu（VLM 慢但不占 GPU）。
+  # ============ 可选 PDF 智能解析：Docling Serve GPU（--profile docling）============
   docling:
-    image: ghcr.io/docling-project/docling-serve-cu128:v1.18.0   # linux/amd64 only
+    image: ghcr.io/docling-project/docling-serve-cu128:v1.18.0
     container_name: bookgraph-docling
+    profiles: ["docling"]
     ports:
       - "5001:5001"
     environment:
@@ -88,7 +105,7 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
 
-  # ============ 应用：FastAPI（自构建）============
+  # ============ 主应用：FastAPI（含可视化图谱 + /settings 配置中心）============
   app:
     build: .
     image: bookgraph-app:latest
@@ -98,33 +115,25 @@ services:
     env_file:
       - .env
     environment:
-      # 容器内走 compose 服务名，覆盖 .env 里的 localhost URL（密钥仍从 .env 读）
+      NEO4J_URI: bolt://memgraph:7687
+      MEMGRAPH_URI: bolt://memgraph:7687
       QDRANT_URL: http://qdrant:6333
-      NEO4J_URI: bolt://neo4j:7687
       QUERY_LLM_BASE_URL: http://ollama:11434/v1
-      # 智能解析路由：PDF 走 Docling（容器内服务名），其它格式回退 legacy。
       DOCLING_ENDPOINT: http://docling:5001
-      LIGHTRAG_PARSER: "pdf:docling-iteP,*:legacy-R"
       HOST: "0.0.0.0"
     depends_on:
-      neo4j:
-        condition: service_started
-      qdrant:
-        condition: service_started
-      ollama:
-        condition: service_healthy
-      ollama-pull:
-        condition: service_completed_successfully
-      docling:
+      memgraph:
         condition: service_started
     volumes:
-      - ./rag_storage:/app/rag_storage     # KV + doc_status（已导入图谱持久化）
+      - ./rag_storage:/app/rag_storage     # KV + 本地 NanoVectorDB + BM25 索引
       - ./data:/app/data                   # 书籍文件
       - ./logs:/app/logs                   # 轮转日志
       - ./sessions:/app/sessions           # SQLite 会话与异步导入任务持久化
+      - ./config.yaml:/app/config.yaml     # 配置中心持久化（可选）
     restart: unless-stopped
 
 volumes:
+  memgraph_data:
   neo4j_data:
   neo4j_logs:
   qdrant_data:
