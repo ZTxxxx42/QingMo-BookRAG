@@ -1,164 +1,117 @@
-# Troubleshooting & Iteration Log
+# 故障排查指南（Troubleshooting）
 
-> 实时文档。记录 SiliconFlow + NanoVectorDB + Ollama 迁移过程中遇到的每个非平凡问题及解决方案。
-> 最新在最上。每条结构：Symptom / Root cause / Fix / Files touched。
+本文档汇总 **Book Q&A Assistant** 在部署、配置、书籍入库与问答过程中的常见问题与排查方法。
 
-## Open risks / to-verify
+---
 
-- **SiliconFlow `/v1/rerank` 响应格式** ✅ 已验证：`documents` 接受纯字符串数组，返回 `results:[{index, document:null, relevance_score}]`，score 已在 [0,1]（实测 0.212 / 0.0000166），sigmoid 兜底未触发。
-- **SiliconFlow `/v1/embeddings`** ✅ 已验证：1024 维，OpenAI 兼容。批量上限 `EMBEDDING_BATCH_NUM=32` 待 ingest 实测，若被拒（400）则下调。
-- **GLM 429**：`LLM_MODEL_MAX_ASYNC=2` + 6 次 retry（2-60s）。15-chunk demo 应可控；若仍 429 降到 1。
-- **本地 Qwen 答复稳定性**：query 角色单次答复几百 token，远短于引发崩溃的 8 分钟抽取；若 SSE 异常则改非流式或换 3b。
-- **网络延迟**：每次 query 多 2 个 SiliconFlow RTT（~100-300ms），demo 可接受。
+## 1. 服务启动与端口冲突（Windows 常见）
 
-## Resolved（当前轮：阶段 5 生产硬化 — Query 容错 + 高并发）
+### 1.1 Windows Hyper-V 保留端口导致 Docker 映射失败
 
-### 2026-07-15 — 无关 query 仍调 LLM 致幻觉 + LLM 无超时 + 连接泄漏 + 并发限制失效
-- **Symptom:** rerank 过滤后 0 chunk 仍无条件调 Qwen（operate.py:5940），仅靠 prompt 自觉拒答；`_make_llm_func` 仅重试 429、无 timeout、空响应静默成功；每请求新建 LightRAG + Neo4j driver/Qdrant client 且从不 finalize（泄漏）；`max_async` 信号量 per-instance + 从未调 `initialize_share_data` → 跨请求并发限制完全失效（N 并发 = N×2 GLM 429 + N 并发 Ollama 雪崩）；无输入校验/限流/超时；`_tasks` 无加固；upsert/refresh 同步阻塞事件循环。
-- **Fix:**
-  - A1 硬拒答双保险：`query.ask`/`ask_stream` 先 `rag.aquery_data`（only_need_context，不调 LLM）探测 references，命中 < `MIN_HIT_COUNT` 直接拒答；事后 references 空/内容空再兜底拒答。
-  - A2：`_make_llm_func` 加 timeout（GLM 60s/Qwen 120s）+ 重试扩展（429 六次、连接/超时三次）+ 空响应抛 `EmptyLLMResponseError` + 流式首 token 超时。
-  - B0：新建 `src/rag_pool.py` LRU 池（按 workspace 缓存 + finalize 淘汰 + invalidate）；query/maintenance 改用池；ingest/delete 独占。
-  - B1：`lifespan` 调 `initialize_share_data(global_concurrency_limits={llm:extract:2, llm:keyword:2, llm:query:1, embedding:4, rerank:4})` 启用跨实例全局闸。
-  - B2：`Semaphore(8)` 限流（非阻塞 503）+ ingest `Semaphore(1)` + `/query` 180s 超时。
-  - B3：`_submit_ingest_task` 统一异步 + 持有 task_ref 防 GC + TTL 清理；upsert/refresh 立即返回 task_id；前端 `pollTask` 轮询；serve.py port 8010/reload False/workers 1。
-  - A0：`book` 正则白名单 + max_length + `_ensure_book_exists` 预检 + `_safe_detail` 错误脱敏。
-- **验证:** 空/穿越/超长输入 422、不存在 book 404；无关问题硬拒答不调 LLM；正常 query 带引用；15 并发部分 503；upsert 异步 task_id 轮询 done；re-ingest 后池失效读到新数据。
-- **Files:** `src/query.py`、`src/graph_builder.py`、`src/rag_pool.py`(新)、`src/errors.py`(新)、`src/maintenance.py`、`src/api.py`、`config.py`、`serve.py`、`static/index.html`、`.env.example`。
-- **报告:** `docs/reports/phase5-production-hardening.md`。
+**现象**：启动 `docker compose` 时提示 `ports are not available: bind: An attempt was made to access a socket in a way forbidden by its access permissions`，常见于 `6333`、`6334` 或 `11434`。
 
-## Resolved（当前轮：阶段 4 每书独立工作区）
+**原因**：Windows 开启 Hyper-V / WSL2 后会动态保留部分高位端口段。
 
-### 2026-07-15 — 多书合并图语义混乱 + 按书过滤 hack 脆弱
-- **Symptom:** 阶段 2 把所有书塞进一个 LightRAG 实例，同名实体跨书合并、关系混淆；按书查询靠 `only_need_context` + 直接查 Qdrant payload 过滤 chunks，绕过 LightRAG 检索管线，rerank/上下文都要自己重做，且 `data.chunks` 在 only_need_context 下为空。
-- **Root cause:** 一个实例装多书违背"一本书一张图"的自然语义；LightRAG 1.5.4 原生支持 `workspace` 参数隔离 Neo4j label / Qdrant workspace_id / KV 子目录，之前没用。
-- **Fix:** `workspace = basename`。`graph_builder._build_rag(workspace)` 透传给 `LightRAG(workspace=...)`；`ingest_book` 设 `workspace=fname`。`query`/`graph_view`/`maintenance` 全部按 book 构建 workspace 实例，走原生 hybrid 检索；删除 `_retrieve_chunks_for_book` hack。`delete_document(book)` 删 label 节点 + workspace 向量 + KV 子目录。API/CLI `book` 必填，砍掉跨书查询。
-- **验证:** alice 96 节点（label=alice_en.txt）、ocean 26 节点（label=ocean_tale.txt），全局 122=96+26；按书查询各自命中、引用各自出处。
-- **Files:** `src/graph_builder.py`、`src/query.py`、`src/graph_view.py`、`src/maintenance.py`、`src/api.py`、`main.py`、`static/index.html`、`CLAUDE.md`。
-- **报告:** `docs/reports/phase4-per-book-workspaces.md`。
+**解决**：
+- 仓库 `docker-compose.yml` 已默认规避常见冲突端口：
+  - **Qdrant**（`--profile qdrant`）映射至宿主机 `16333` / `16334`
+  - **Ollama**（`--profile ollama`）映射至宿主机 `21434`
+- 可通过以下命令检查本机保留端口区间：
+  ```powershell
+  netsh interface ipv4 show excludedportrange protocol=tcp
+  ```
 
-## Resolved（当前轮：阶段 3 前端管理面板）
+### 1.2 系统代理（Clash / FlClash）导致本地服务返回 502
 
-### 2026-07-15 — 前端缺管理面板，仅图谱+问答
-- **Symptom:** `static/index.html` 只对接 /graph /graph/top /stats /chat，无文档管理、Cypher、按书过滤、引用展示、类型图例。
-- **Fix:** 单文件增量重写——侧栏三 tab（概览/文档/Cypher）、文档管理（/documents + /ingest + /documents/upsert + refresh + delete）、Cypher 控制台、按书下拉（/chat 带 book）、references 事件解析展示、node_counts_by_label 图例过滤、节点 description、toast 替代 alert。`node --check` 通过。
-- **Files:** `static/index.html`。
-- **遗留:** 浏览器交互实测需用户确认；dup-failed 残留文档可见；实体编辑 UI 未加。
+**现象**：访问本地 Ollama、Docling 或图数据库时出现 `502 Bad Gateway` 或连接超时。
 
-## Resolved（当前轮：阶段 2 多书 + 按书过滤）
+**解决**：
+- `config.py` 启动时已自动设置 `NO_PROXY=localhost,127.0.0.1`。
+- 若你使用局域网 IP（如 `192.168.x.x`）或容器网桥地址，请在代理软件的 `Bypass / 绕过列表` 中加入该网段，或在 `.env` 中显式补充 `NO_PROXY`。
 
-### 2026-07-15 — only_need_context 拿不到结构化 chunks，按书过滤方案失败
-- **Symptom:** 用 `QueryParam(only_need_context=True)` 取上下文后按 `data.chunks` 的 file_path 过滤，但 `data.chunks` 始终为空（0 项），过滤后无 chunk。
-- **Root cause:** LightRAG 1.5.4 在 only_need_context（及正常模式）下把 chunks 合并进 `llm_response.content` 上下文字符串，`data.chunks` 不返回结构化项；`data.references` 仅在 chunk 通过 rerank 时才填充，且只有 reference_id/file_path 无 content。
-- **Fix:** 绕过 LightRAG 检索，`_retrieve_chunks_for_book()` 直接 `qdrant_client.query_points` 查 chunks 集合 + `file_path` payload 过滤，再 rerank + Qwen 自生成。
-- **Files:** `src/query.py`。
+---
 
-### 2026-07-15 — 同书内容变更被 filename dedup 拦下
-- **Symptom:** 同 basename 再 ingest 不更新（LightRAG filename + content_hash 双重 dedup 判重跳过）。
-- **Fix:** `maintenance.upsert_document()` 按 basename 查现有文档，存在则先 `delete_document` 再 `ingest_book`，包成 upsert 语义；API `POST /documents/upsert`。
-- **Files:** `src/maintenance.py`、`src/api.py`。
+## 2. 模型配置与连通性
 
-## Resolved（当前轮：阶段 1 查询/检索质量优化）
+### 2.1 API Key 鉴权失败（401 / 403）或模型不存在（404）
 
-### 2026-07-15 — /query 非流式 enable_rerank 与 /chat 不对称
-- **Symptom:** `ask()`（/query + CLI）构造 `QueryParam` 未传 `enable_rerank`，读 LightRAG 自身 `RERANK_BY_DEFAULT` env，与项目 `.env` 的 `ENABLE_RERANK` 脱节；`ask_stream()`（/chat）则正确读 `settings.enable_rerank`。两者当前都 true 未暴露，但设置不一致。
-- **Root cause:** 两个函数分别手写 `QueryParam`，非流式分支漏传。
-- **Fix:** 抽 `_make_param()` 统一显式传 `enable_rerank=settings.enable_rerank` 及所有检索旋钮。
-- **Files:** `src/query.py`。
+**排查步骤**：
+1. 打开 Web 界面进入 **`/settings`（配置中心）**。
+2. 所有 API Key 均由用户自行填入，点击对应区块的 **「测试连接」** 按钮可实时验证 Base URL、模型 ID 与密钥是否有效。
+3. 确认下拉框所选模型与当前服务商匹配（例如 DeepSeek 官方端点对应 `deepseek-flash` / `deepseek-v4-pro`，硅基流动等聚合商需确认具体模型路径前缀）。
+4. 保存后密钥仅写入项目根目录的本地 `.env`（已被 `.gitignore` 忽略），不会写入仓库。
 
-### 2026-07-15 — rerank 形同不过滤（MIN_RERANK_SCORE=0.0）
-- **Symptom:** rerank 开启但低相关 chunk 仍进上下文，无关问题（如 weather）会被拼凑答复。
-- **Root cause:** LightRAG `MIN_RERANK_SCORE` 默认 0.0，rerank 只排序不设门槛。
-- **Fix:** `.env` 设 `MIN_RERANK_SCORE=0.3`；实测无关问题返回 0 引用且拒答。
-- **Files:** `.env`、`.env.example`、`config.py`（记录字段）。
+### 2.2 切书或修改模型后配置未生效
 
-### 2026-07-15 — 答复无出处（include_references 未开）
-- **Symptom:** `/query` 只返回 answer，不知来源 chunk。
-- **Root cause:** 项目用向后兼容的 `rag.aquery`（只返回 LLM 文本，丢弃 references）；`QueryParam.include_references` 未设。
-- **Fix:** `ask()` 改用 `rag.aquery_llm` 取完整结果，提取 `data.references`；`QueryParam` 显式传 `include_references=True`；`QueryResponse` 加 `references` 字段；`/chat` SSE 增加 `references` 事件。
-- **Files:** `src/query.py`、`src/api.py`、`main.py`、`config.py`、`.env`。
+- 在 `/settings` 点击 **「保存配置」** 会自动触发后端配置热重载。
+- 若你手动编辑了 `.env` 文件，请重启后端进程（`python main.py serve` 或 `docker compose restart app`）。
+- **注意**：更换 **Embedding 模型**（尤其是维度变化时）后，已有书籍的向量索引与新模型不兼容，需重新入库该书籍或新建工作区。
 
-## Resolved（当前轮：LLM 分流）
+---
 
-### 2026-07-15 — Qwen-7b 本地实体抽取 8 分钟失控生成拖崩笔记本 GPU
-- **Symptom:** `ingest alice_en.txt --max-chunks 15` 报 `TimeoutError: extract LLM func: Worker execution timeout after 480s`；Ollama 日志显示请求以 12.5 tok/s 持续 7m59s 后返回 500；`nvidia-smi` 报 `Unable to determine the device handle ... Unknown Error`（驱动级卡死）。
-- **Root cause:** Qwen2.5-7b 在 LightRAG 实体抽取时未正确触发停止符，ramble 失控生成 ≈6000 token；30W 功耗限制的笔记本 GPU（RTX 4060 Laptop）长时间满载致驱动挂死。重启 `NVDisplayContainerLocalSystem` 服务后 GPU 恢复。
-- **Fix:** LLM 按角色分流（LightRAG `role_llm_configs`）—— `extract`/`keyword` 走远程 GLM-4.7（重活不占本地 GPU），仅 `query`（最终答复，短流式）走本地 Ollama Qwen。
-- **Files:** `config.py`（拆 `llm_*`=GLM + `query_llm_*`=Qwen）、`src/graph_builder.py`（`_make_llm_func` 通用工厂 + `_make_glm_func`/`_make_qwen_func` + `role_llm_configs={"query":...}`）、`.env`/`.env.example`。
-- **验证:** 7/7 冒烟通过（含 GLM + Qwen 分别测）。
+## 3. 存储层（Memgraph / Neo4j / NanoVectorDB / Qdrant / SQLite）
 
-## Resolved（当前轮：迁移到 Qdrant）
+### 3.1 图谱面板为空或提示无法连接图数据库
 
-### 2026-07-15 — Qdrant 容器启动 bind 6333 失败（Windows 保留端口段）
-- **Symptom:** `docker compose up qdrant` 报 `ports are not available ... listen tcp 0.0.0.0:6333: bind: An attempt was made to access a socket in a way forbidden by its access permissions`。
-- **Root cause:** Windows Hyper-V 动态端口保留段含 6248-6347，6333/6334 都在其中。`netsh interface ipv4 show excludedportrange protocol=tcp` 可查。
-- **Fix:** compose 端口映射改为宿主 `16333:6333` / `16334:6334`；`QDRANT_URL=http://localhost:16333`；`config.py` 默认值同步。
-- **Files:** `docker-compose.yml`、`.env.example`、`config.py`。
+**默认栈（Memgraph）**：
+- 确认 Memgraph 容器已运行且 Bolt 端口 `7687` 可达：
+  ```bash
+  docker compose ps
+  ```
+- 检查 `.env` 中的 `GRAPH_STORAGE=MemgraphStorage` 以及 `NEO4J_URI=bolt://localhost:7687`（容器内运行时为 `bolt://memgraph:7687`）。
 
-### 2026-07-15 — Ollama 默认端口 11434 同样在 Windows 保留段
-- **Symptom:** `ollama serve` 报 `listen tcp 127.0.0.1:11434: bind: ... forbidden by its access permissions`。
-- **Root cause:** 11434 落在保留段 11417-11516。
-- **Fix:** 启动前设 `OLLAMA_HOST=127.0.0.1:21434`；`.env` `LLM_BASE_URL=http://localhost:21434/v1`。本机其他保留段避坑：6248-6847、8526-8625、10101-11616、28385/28390。
-- **Files:** `.env`、`.env.example`、`CLAUDE.md`、`docs/LOCAL_LLM_SETUP.md`。
+**切换到 Neo4j（可选 Profile）**：
+- 使用 `docker compose --profile neo4j up -d` 启动，并在 `/settings` → **高级配置** 中将图存储切换为 `Neo4jStorage`，同时填好 `NEO4J_USERNAME` 与 `NEO4J_PASSWORD`。
 
-### 2026-07-15 — qdrant-client 连本地 Qdrant 返回 502 Bad Gateway
-- **Symptom:** `QdrantClient(url='http://localhost:16333').get_collections()` 抛 `UnexpectedResponse: 502 Bad Gateway`，但 `curl http://localhost:16333/collections` 正常返回 200。
-- **Root cause:** 本机运行 FlClash（Clash 系统代理）；`qdrant-client` 底层 `requests` 在 Windows 上读注册表系统代理设置，把 `localhost:16333` 也路由进代理，代理回 502。curl 对 localhost 默认绕过故正常。LightRAG 内部构造 `QdrantClient` 不传 `trust_env=False`，同样受影响。
-- **Fix:** `config.py` 导入时强制 `NO_PROXY` / `no_proxy` 包含 `localhost,127.0.0.1`（覆盖所有入口：api/CLI/ingest/query），LightRAG 内部 client 随之绕过代理。
-- **Files:** `config.py`。
-- **验证:** smoke `test_qdrant` 在不手动设 NO_PROXY 的情况下通过。
+### 3.2 向量存储选择（NanoVectorDB vs Qdrant）
 
-### 2026-07-15 — qdrant-client 与 server 版本差过大告警
-- **Symptom:** `UserWarning: Qdrant client version 1.18.0 is incompatible with server version 1.12.4. Minor version difference must not exceed 1.`
-- **Root cause:** pip 默认装最新 client 1.18.0，Docker 镜像是 v1.12.4。
-- **Fix:** `requirements.txt` pin `qdrant-client>=1.12.0,<1.13.0` 与服务端 1.12.x 对齐。
-- **Files:** `requirements.txt`。
+- 默认使用轻量级本地 **`NanoVectorDBStorage`**，无需额外容器，数据保存在 `data/<workspace>/` 下。
+- 若藏书规模较大需切换到 **Qdrant**，请使用 `docker compose --profile qdrant up -d`，并在高级配置中设置 `VECTOR_STORAGE=QdrantVectorDBStorage` 与 `QDRANT_URL=http://localhost:16333`。
 
-### 2026-07-15 — 确认 Qdrant cosine 语义（决定 COSINE_THRESHOLD）
-- **结论:** Qdrant `Distance.COSINE` 返回**真余弦相似度**（同向 1.0、正交 0.0，范围 [-1,1]），`score_threshold` 保留 `score >= threshold`。与 NanoVectorDB 一致。
-- **决策:** `COSINE_THRESHOLD=0.2` 无需调整。milvus-lite 的 `1.0` hack 彻底作废。
-- **验证:** smoke `test_qdrant` 实测。
+### 3.3 SQLite 状态库锁定（`database is locked`）
 
-## Resolved（历史，本地 bge + milvus 栈时期）
+- 项目使用 SQLite WAL 模式持久化会话、任务（`data/app_state.db`）和每本书的 BM25 索引（`data/<workspace>/bm25.db`）。
+- 请勿同时启动两个指向同一 `data/` 目录的后端进程；若异常断电残留 `-wal` / `-shm` 文件，确保无残留 Python 进程后重新启动即可自动恢复。
 
-### 2026-07-15 — bge-m3 GPU fp16 → milvus 搜索 type 102 崩溃
-- **Symptom:** `/query`、`/chat` 500，`MilvusException: PlaceholderValue type 102 not supported`。
-- **Root cause:** bge-m3 `use_fp16=True` 返回 float16 dense_vecs；`np.array(dense)` 保留 float16，pymilvus 据此推断 FLOAT16_VECTOR(102) placeholder，milvus-lite 不支持。
-- **Fix:** 强转 `np.asarray(dense, dtype=np.float32)`。
-- **Files:** `src/local_models.py`（已删除，迁移后不再适用）。
-- **迁移后状态:** 整条本地 bge 栈移除，问题不复存在。
+---
 
-### 2026-07-15 — 8 worker 并发加载模型 → meta tensor
-- **Symptom:** ingest 时 `Cannot copy out of meta tensor; no data!`。
-- **Root cause:** LightRAG 8 个 embedding worker 并发调 `from_pretrained`，互相干扰致权重未物化。`asyncio.Lock` 定义了但未使用。
-- **Fix:** `threading.Lock` 双重检查锁保护 `_get_bge_m3`/`_get_reranker`。
-- **Files:** `src/local_models.py`（已删除）。
-- **迁移后状态:** 本地模型移除，无加载并发问题。
+## 4. 文档解析与 OCR（Legacy / Docling / MinerU）
 
-### 2026-07-15 — 8 worker 并发推理 → 段错误 exit 139
-- **Symptom:** ingest flush 阶段进程崩溃 exit 139。
-- **Root cause:** 8 worker 并发 `model.encode`/`CrossEncoder.predict` 非线程安全 + 单卡 GPU 并发。
-- **Fix:** 推理锁串行化 encode/predict。
-- **Files:** `src/local_models.py`（已删除）。
-- **迁移后状态:** 推理走 API，无本地并发。
+### 4.1 扫描版 PDF 提取内容为空或乱码
 
-### 2026-07-15 — GLM 429 限流
-- **Symptom:** ingest `RateLimitError 429 您的账户已达到速率限制`。
-- **Root cause:** 远程 GLM 限流 + `llm_model_max_async=4` 并发过高。
-- **Fix:** `llm_model_max_async` 4→1，tenacity 重试 4→6 次、max wait 60s。
-- **Files:** `src/graph_builder.py`。
-- **迁移后状态:** LLM 换本地 Ollama，无限流；并发保守设 1。
+**原因**：默认的 `legacy`（`pypdf`）引擎仅提取 PDF 文本层，无法识别纯图片扫描页。
 
-### 2026-07-15 — COSINE_THRESHOLD 误判（milvus-lite 语义）
-- **Symptom:** `/query` 返回 `[no-context]`。
-- **Root cause:** milvus-lite COSINE 返回 `distance=1-sim`（越小越相似），range search 语义 `distance < radius`（radius 是上界，L2 风格，与标准 Milvus server 相反）。`1.0` 正确（distance<1.0 保留正相似度），中途误改 0.0（distance<0 永空）造成回归。
-- **Fix:** 回退 `.env` `COSINE_THRESHOLD=1.0`，修正 CLAUDE.md 说明。
-- **Files:** `.env`、`CLAUDE.md`。
-- **迁移后状态:** 换 NanoVectorDB（真 cosine，`scores >= threshold`），`COSINE_THRESHOLD=0.2`，milvus 语义陷阱彻底消失。
+**解决**：
+1. 在 `/settings` 中将 **文档解析 / OCR 引擎** 切换为 **`docling`** 或 **`mineru`**。
+2. 若使用 `docling` 本地服务，可通过 Compose Profile 一键拉起：
+   ```bash
+   docker compose --profile docling up -d
+   ```
+   并在 `/settings` 填入 `DOCLING_API_URL`（默认 `http://localhost:5001`）。
+3. 若使用 `mineru`，填入云端或自建 `MINERU_API_URL` 及对应密钥。
 
-## Environment notes
-- Python: `D:/miniforge/envs/my_env`（3.12）
-- LightRAG: 1.5.4；Qdrant: server v1.12.4 / client 1.12.2
-- GPU: RTX 4060 Laptop 8GB（bge/rerank 已走 API，GPU 仅 Ollama Qwen 使用）
-- Ollama: 0.31.2；模型: qwen2.5:7b-instruct
-- Embedding/Rerank: SiliconFlow `https://api.siliconflow.cn/v1`
+### 4.2 上传文件被拒绝（413 / 格式不支持）
+
+- 默认单文件上限为 `50 MB`，可在 `.env` 中通过 `MAX_UPLOAD_SIZE_MB` 调整。
+- 当前支持 `.txt`、`.md`、`.pdf`、`.epub` 格式；加密或损坏的 PDF 需先解密再上传。
+
+---
+
+## 5. 问答质量与检索调试
+
+### 5.1 回答偏题或频繁触发拒答
+
+- 项目启用了单次检索与相关性硬阈值（`hard_refuse_threshold`）以减少幻觉。
+- 若问题表述较口语化导致召回不足，可：
+  1. 在 `/settings` 确认 **Rerank** 与 **BM25 二跳检索补充（`ENABLE_BM25_SUPPLEMENT=true`）** 已开启。
+  2. 在 `/settings` → **高级配置** 中适当放宽相关检索阈值或增加 `top_k`。
+
+### 5.2 快速自检命令
+
+```bash
+# 运行完整单元测试套件
+pytest -v
+
+# 检查后端健康状态
+curl http://localhost:8000/health
+```

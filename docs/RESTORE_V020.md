@@ -1,4 +1,6 @@
-# 恢复预构建的知识图谱与向量库（v0.2.0）
+# 恢复预构建的知识图谱与向量库（v0.2.0 历史快照）
+
+> **历史归档提示**：本指南仅适用于早期 **`v0.2.0`** 发行版的 `Neo4j + Qdrant` 预构建快照。当前主分支已默认收敛为 **Memgraph + NanoVectorDB + SQLite WAL** 轻量化架构，如需恢复旧版快照，请使用 `docker compose --profile neo4j --profile qdrant up -d` 启动对应可选组件。
 
 本发行版（v0.2.0）附带了一份**已构建好的知识图谱快照**，含两本书：
 `alice_en.txt`（《爱丽丝梦游仙境》，公有领域）与 `ocean_tale.txt`（作者自有）。

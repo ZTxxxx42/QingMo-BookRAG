@@ -1,90 +1,78 @@
-# 配置文件示例。复制为 config.yaml 后按需修改（config.yaml 已 gitignore，不提交）。
-#
-# 优先级：环境变量（.env） > config.yaml > 下方默认值。
-# 敏感项（*_api_key / neo4j_password）走 .env 环境变量，不在此文件，UI 中以 *** 只读展示。
-# 改动后需重启服务才生效（settings 为启动时单例）。
+# 配置文件示例。复制为 config.yaml 后按需修改，或直接通过 /settings 界面保存。
+# 优先级：环境变量（.env） > config.yaml > 代码默认值。
+# 所有敏感密钥（*_api_key / neo4j_password）只保存在本地 .env，绝不写入本文件。
 
-# ===== LLM：实体/关键词抽取（远程 GLM-4.7）=====
+# ===== 抽取与问答模型 =====
 llm_binding: openai
-llm_base_url:            # 例：https://open.bigmodel.cn/api/paas/v4
-llm_model: glm-4.7
+llm_base_url: https://api.deepseek.com/v1
+llm_model: deepseek-flash
 llm_streaming: true
-llm_model_max_async: 2   # 保守 2 避免 429
+llm_model_max_async: 4
 
-# ===== Query LLM：答复生成（本地 Ollama Qwen）=====
-query_llm_base_url:      # 例：http://127.0.0.1:21434/v1
-query_llm_model: qwen2.5:7b-instruct
+query_llm_base_url: https://api.deepseek.com/v1
+query_llm_model: deepseek-flash
 query_llm_streaming: true
-query_llm_model_max_async: 1   # 对齐 OLLAMA_NUM_PARALLEL=1
+query_llm_model_max_async: 4
 
-# ===== Embedding（SiliconFlow bge-m3）=====
+# ===== 向量与重排 =====
 embedding_binding: openai
-embedding_base_url:
-embedding_model: BAAI/bge-m3
-embedding_dim: 1024
+embedding_base_url: https://api.siliconflow.cn/v1
+embedding_model: Qwen/Qwen3-Embedding-8B
+embedding_dim: 4096
 
-# ===== Rerank（SiliconFlow bge-reranker-v2-m3）=====
-rerank_model: BAAI/bge-reranker-v2-m3
-rerank_base_url:
+rerank_base_url: https://api.siliconflow.cn/v1
+rerank_model: Qwen/Qwen3-Reranker-8B
 enable_rerank: true
 
-# ===== 向量库 Qdrant =====
-qdrant_url: http://localhost:16333
-
-# ===== Neo4j =====
+# ===== 存储架构（MemgraphStorage / Neo4JStorage；NanoVectorDBStorage / QdrantVectorDBStorage）=====
+graph_storage: MemgraphStorage
+vector_storage: NanoVectorDBStorage
 neo4j_uri: bolt://localhost:7687
 neo4j_username: neo4j
+qdrant_url: http://localhost:16333
 
-# ===== 存储 / 分块 =====
+# ===== PDF / OCR 解析（legacy / docling / mineru）=====
+pdf_parser_engine: legacy
+docling_endpoint: http://localhost:5001
+mineru_endpoint: http://localhost:8001
+lightrag_parser: "pdf:docling-iteP,*:legacy-R"
+docling_process_options: iteP
+
+# ===== 检索与护栏 =====
 working_dir: rag_storage
 chunk_size: 1200
 chunk_overlap: 100
 language: chinese
-
-# ===== 智能解析路由（Docling；LightRAG FileProcessingPipeline v1.5+）=====
-# PDF 走 Docling（GPU 服务，docker-compose 的 docling 容器）做布局/OCR/表格/公式 VLM 级分析；
-# 其它格式回退 legacy 本地抽取。详见 LightRAG docs/FileProcessingPipeline.md。
-# i=图像VLM t=表格VLM e=公式VLM；F/R/V/P=切分策略（四选一，P=段落语义切分）。
-docling_endpoint: http://localhost:5001
-lightrag_parser: "pdf:docling-iteP,*:legacy-R"   # 路由规则：左到右匹配扩展名，首个可用引擎生效
-docling_process_options: iteP                    # SDK 直接传给 pipeline 的选项（双保险）
-
-# ===== 查询 / 检索质量 =====
 top_k: 40
 chunk_top_k: 12
 min_rerank_score: 0.3
 include_references: true
-response_type: Single Paragraph   # Multiple Paragraphs / Single Paragraph / Bullet Points
-
-# ===== Query 容错护栏（A1 硬拒答）=====
+response_type: Single Paragraph
 min_hit_count: 1
 hard_refuse_threshold: 0.3
 hard_refuse_answer: 知识库中未找到足够信息回答此问题。
+enable_query_rewrite: true
+enable_bm25_supplement: true
 
-# ===== LLM 鲁棒性 + SSE/CORS（A2/A4）=====
+# ===== 并发、超时与上传 =====
 llm_timeout: 60
 query_llm_timeout: 120
 stream_first_token_timeout: 60
 stream_heartbeat_interval: 15
-cors_origins:            # 逗号分隔；* 为全部（自动关 credentials）；空则不启用
-
-# ===== 输入校验（A0）=====
+cors_origins:
 max_question_length: 2000
 max_book_name_length: 200
 max_history_turns: 10
-
-# ===== 并发硬化（B0/B1/B2）=====
+max_upload_size_mb: 50
 rag_pool_size: 5
 global_extract_concurrency: 2
 global_keyword_concurrency: 2
-global_query_concurrency: 1
+global_query_concurrency: 2
 global_embedding_concurrency: 4
 global_rerank_concurrency: 4
 max_concurrent_requests: 8
 max_concurrent_ingest: 1
 query_overall_timeout: 180
 task_ttl: 3600
-
-# 会话存储
 session_dir: sessions
 session_title_length: 30
