@@ -1,49 +1,26 @@
 """图谱子图查询：返回指定实体周围的关系子图，供前端可视化。
 
-LightRAG Neo4j 后端的存储约定：
-  - 节点 label = workspace 名（每书 = 文件 basename），实体名在 `entity_id`，类型在 `entity_type`
-  - 边 type 统一为 "DIRECTED"，语义在 `description` / `weight` 属性里
-
-输出格式（兼容 D3 / ECharts / Cytoscape）：
-  { "nodes": [{ "id","name","label","degree","description" }],
-    "edges": [{ "source","target","type","description","weight" }],
-    "center": <查询的实体名> }
+基于 ``src.neo4j_client.run_read_cypher`` 异步复用全局连接池并强制 READ 事务。
 """
 from __future__ import annotations
 
-
-def _run(cypher: str, params: dict | None = None) -> list[dict]:
-    """带参数的 Cypher 查询。"""
-    from neo4j import GraphDatabase
-    from config import settings
-
-    driver = GraphDatabase.driver(
-        settings.neo4j_uri,
-        auth=(settings.neo4j_username, settings.neo4j_password),
-    )
-    try:
-        with driver.session() as session:
-            result = session.run(cypher, **(params or {}))
-            return [r.data() for r in result]
-    finally:
-        driver.close()
+from src.neo4j_client import run_read_cypher
 
 
 def _label(book: str) -> str:
-    """构造 backtick 转义的 Neo4j label 片段，如 `:`alice_en.txt``。"""
+    """构造 backtick 转义的 Neo4j label 片段，如 `` `alice_en.txt` ``。"""
     safe = book.replace("`", "``")
     return f"`{safe}`"
 
 
-def get_subgraph(entity_name: str, book: str, depth: int = 1, limit: int = 50) -> dict:
-    """以某实体为中心，取该书 workspace 内 depth 跳的子图。"""
+async def get_subgraph(entity_name: str, book: str, depth: int = 1, limit: int = 50) -> dict:
+    """以某实体为中心，取该书 workspace 内 depth 跳的子图（异步只读）。"""
     if depth < 1 or depth > 3:
         raise ValueError("depth 取值 1-3")
 
     lbl = _label(book)
 
-    # 节点：路径上所有节点去重
-    node_rows = _run(
+    node_rows = await run_read_cypher(
         f"""
         MATCH p = (n:{lbl})-[r*1..{depth}]-(m)
         WHERE toLower(n.entity_id) CONTAINS toLower($name)
@@ -72,8 +49,7 @@ def get_subgraph(entity_name: str, book: str, depth: int = 1, limit: int = 50) -
         for r in node_rows
     ]
 
-    # 边：路径上所有关系去重，用 startNode/endNode 取端点
-    edge_rows = _run(
+    edge_rows = await run_read_cypher(
         f"""
         MATCH p = (n:{lbl})-[r*1..{depth}]-(m)
         WHERE toLower(n.entity_id) CONTAINS toLower($name)
@@ -106,7 +82,6 @@ def get_subgraph(entity_name: str, book: str, depth: int = 1, limit: int = 50) -
             "weight": r["weight"],
         })
 
-    # 度数
     deg = {n["id"]: 0 for n in nodes}
     for e in edges:
         deg[e["source"]] = deg.get(e["source"], 0) + 1
@@ -117,10 +92,10 @@ def get_subgraph(entity_name: str, book: str, depth: int = 1, limit: int = 50) -
     return {"nodes": nodes, "edges": edges, "center": entity_name}
 
 
-def get_top_entities(book: str, limit: int = 30) -> dict:
-    """返回该书 workspace 内度数最高的实体，用于初始展示。"""
+async def get_top_entities(book: str, limit: int = 30) -> dict:
+    """返回该书 workspace 内度数最高的实体，用于初始展示（异步只读）。"""
     lbl = _label(book)
-    rows = _run(
+    rows = await run_read_cypher(
         f"""
         MATCH (n:{lbl})-[r]-()
         WITH n, count(r) AS degree
@@ -143,4 +118,3 @@ def get_top_entities(book: str, limit: int = 30) -> dict:
         if r.get("name")
     ]
     return {"nodes": nodes, "edges": []}
-
