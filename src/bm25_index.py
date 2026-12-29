@@ -123,7 +123,7 @@ def ensure_index_from_kv(book: str) -> bool:
         return False
 
 
-def _build_fts_or_query(query: str, max_terms: int = 16) -> str:
+def _build_fts_or_query(query: str, max_terms: int = 24) -> str:
     tokens = tokenize_for_fts(query).split()
     # 去重保序
     uniq: list[str] = []
@@ -182,17 +182,20 @@ def search_bm25(book: str, query: str, top_k: int = 5) -> list[dict[str, Any]]:
 def extract_followup_terms(
     query: str,
     evidence_chunks: list[dict[str, Any]],
-    max_terms: int = 4,
+    max_terms: int = 24,
 ) -> list[str]:
-    """伪相关反馈（SAG2 启发）：从首轮高分证据段落中提取查询未出现的高频显著词项。"""
+    """伪相关反馈（SAG2 启发）：从首轮高分证据段落中提取查询未出现的高频显著词项（确定性保序）。"""
     q_tokens = set(tokenize_for_fts(query).split())
     counter: Counter[str] = Counter()
     for ch in evidence_chunks[:3]:
-        toks = set(tokenize_for_fts(ch.get("content", "")).split())
+        # dict.fromkeys 去重且保持原文出现顺序，避免 set 随机哈希导致二跳不稳定
+        toks = dict.fromkeys(tokenize_for_fts(ch.get("content", "")).split())
         for t in toks:
             if t not in q_tokens and t not in _STOPWORDS and len(t) >= 2:
                 counter[t] += 1
-    return [term for term, _ in counter.most_common(max_terms)]
+    # 按频次降序、词长降序、首次出现顺序稳定排序
+    ranked = sorted(counter.items(), key=lambda kv: (-kv[1], -len(kv[0])))
+    return [term for term, _ in ranked[:max_terms]]
 
 
 def iterative_bm25_search(
@@ -213,7 +216,7 @@ def iterative_bm25_search(
     if max_hops <= 1 or not hop1:
         return collected[:top_k]
 
-    followup_terms = extract_followup_terms(query, hop1, max_terms=4)
+    followup_terms = extract_followup_terms(query, hop1, max_terms=24)
     if not followup_terms:
         return collected[:top_k]
 

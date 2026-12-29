@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>书阁 · 书籍知识图谱问答助手</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/app.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/vis-network/standalone/umd/vis-network.min.js"></script>
@@ -14,15 +17,21 @@
   <!-- 左侧书架与会话栏 -->
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <span class="brand-title">书阁 · Book QA</span>
-      <button class="icon-btn" id="btn-theme" title="切换日间/夜间主题" aria-label="切换主题">◐</button>
+      <span class="brand-title">
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        书阁
+      </span>
+      <button class="icon-btn" id="btn-theme" title="切换日间/夜间主题" aria-label="切换主题">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
     </div>
 
     <div class="sidebar-scroll">
       <div>
         <div class="upload-box" id="upload-box" tabindex="0" role="button" aria-label="上传书籍文件">
+          <svg class="upload-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <strong>上传新书</strong>
-          <span>拖拽或点击导入 PDF / EPUB / DOCX / TXT / MD</span>
+          <span>拖入或点击导入 PDF / EPUB / DOCX / TXT</span>
           <input type="file" id="upload-input" accept=".pdf,.epub,.docx,.txt,.md" hidden />
         </div>
         <div id="task-banner" class="task-banner" style="display:none; margin-top:8px;"></div>
