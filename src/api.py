@@ -90,8 +90,8 @@ async def index():
 
 @app.get("/settings")
 async def settings_page():
-    """返回独立的可视化模型、OCR 与存储配置中心 GUI。"""
-    return FileResponse(STATIC_DIR / "settings.html")
+    """直达一体化工作台的配置中心视图（前端按路径自动切换到设置视图）。"""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

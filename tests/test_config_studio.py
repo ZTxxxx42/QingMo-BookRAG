@@ -15,14 +15,20 @@ def client():
 
 
 def test_settings_page_renders_html(client: TestClient):
-    resp = client.get("/settings")
-    assert resp.status_code == 200
-    assert "text/html" in resp.headers.get("content-type", "")
-    body = resp.text
-    assert "配置中心" in body
-    assert "存储架构收敛" in body
-    assert "PDF / OCR 解析" in body
-    assert "测试连通性" in body
+    for path in ("/", "/settings"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert "text/html" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert "配置中心" in body
+        assert "存储架构收敛" in body
+        assert "PDF / OCR 解析" in body
+        assert "测试连通性" in body
+        assert "sel-extract_llm" in body
+        assert "advanced-panel" in body
+
+    assert client.get("/static/app.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
 
 
 def test_config_snapshot_masks_secrets_and_exposes_status(client: TestClient, monkeypatch):

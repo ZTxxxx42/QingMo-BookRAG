@@ -1,1054 +1,460 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>书籍知识图谱可视化</title>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
-<style>
-  :root {
-    /* 色板：深蓝炭灰底 + 冷蓝主色 + 青色辅色，整体克制 */
-    --bg: #0d1117; --bg-2: #11161f; --panel: #161c26; --panel-2: #1b2330;
-    --border: #2a3340; --border-soft: #232c39;
-    --text: #e6eaf0; --muted: #8b95a5; --faint: #5b6675;
-    --accent: #4ea1ff; --accent-soft: rgba(78,161,255,.14); --accent2: #36cfc9;
-    --danger: #ff7875; --ok: #95de64; --warn: #ffd666;
-    --radius: 10px; --radius-sm: 7px;
-    --shadow: 0 8px 28px rgba(0,0,0,.45);
-    --shadow-sm: 0 2px 10px rgba(0,0,0,.35);
-    --ring: 0 0 0 3px rgba(78,161,255,.22);
-    --mono: "JetBrains Mono", "SFMono-Regular", "Consolas", "Menlo", monospace;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; }
-  body {
-    color: var(--text);
-    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    font-size: 13px; line-height: 1.55;
-    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
-    height: 100vh; display: flex; flex-direction: column;
-    background:
-      radial-gradient(1200px 700px at 18% -10%, rgba(78,161,255,.08), transparent 60%),
-      radial-gradient(900px 600px at 100% 110%, rgba(54,207,201,.06), transparent 55%),
-      var(--bg);
-  }
-
-  /* ---------- 滚动条 ---------- */
-  *::-webkit-scrollbar { width: 9px; height: 9px; }
-  *::-webkit-scrollbar-track { background: transparent; }
-  *::-webkit-scrollbar-thumb { background: #2c3644; border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
-  *::-webkit-scrollbar-thumb:hover { background: #3a4658; background-clip: padding-box; }
-
-  /* ---------- 顶栏 ---------- */
-  header {
-    padding: 12px 20px;
-    background: linear-gradient(180deg, rgba(27,35,48,.92), rgba(22,28,38,.92));
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--border);
-    box-shadow: 0 1px 0 rgba(255,255,255,.02) inset, 0 6px 20px rgba(0,0,0,.25);
-    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
-    flex-shrink: 0;
-  }
-  header h1 {
-    font-size: 16px; font-weight: 650; white-space: nowrap;
-    letter-spacing: .2px; display: flex; align-items: center; gap: 8px;
-  }
-  header h1 span {
-    color: var(--accent);
-    background: linear-gradient(90deg, var(--accent), var(--accent2));
-    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
-  }
-  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-
-  /* ---------- 输入 / 下拉 ---------- */
-  .controls input, .controls select,
-  #query-box input, #query-box select,
-  #session-bar select {
-    background: var(--bg-2); color: var(--text);
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
-    padding: 7px 11px; font-size: 13px; outline: none;
-    transition: border-color .15s, box-shadow .15s, background .15s;
-  }
-  .controls input:hover, .controls select:hover,
-  #query-box input:hover, #query-box select:hover { border-color: #38445a; }
-  .controls input:focus, .controls select:focus,
-  #query-box input:focus, #query-box select:focus {
-    border-color: var(--accent); box-shadow: var(--ring); background: var(--bg);
-  }
-  .controls input[type="text"] { width: 220px; }
-  select {
-    appearance: none; -webkit-appearance: none;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path fill='%238b95a5' d='M0 0l5 6 5-6z'/></svg>");
-    background-repeat: no-repeat; background-position: right 11px center; padding-right: 28px;
-  }
-
-  /* ---------- 按钮 ---------- */
-  button {
-    background: linear-gradient(180deg, #5aaeff, #3d92f7);
-    color: #fff; border: 1px solid rgba(78,161,255,.5);
-    border-radius: var(--radius-sm); padding: 7px 16px; font-size: 13px;
-    font-weight: 500; cursor: pointer;
-    box-shadow: 0 1px 0 rgba(255,255,255,.12) inset, 0 2px 8px rgba(78,161,255,.22);
-    transition: transform .12s ease, box-shadow .15s, background .15s, opacity .15s;
-  }
-  button:hover { background: linear-gradient(180deg, #69b8ff, #4a9efb); box-shadow: 0 1px 0 rgba(255,255,255,.16) inset, 0 4px 14px rgba(78,161,255,.32); }
-  button:active { transform: translateY(1px); }
-  button:focus-visible { outline: none; box-shadow: var(--ring); }
-  button:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
-  button.secondary {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    box-shadow: 0 1px 0 rgba(255,255,255,.03) inset;
-  }
-  button.secondary:hover { border-color: var(--accent); color: #fff; background: #20293a; box-shadow: var(--shadow-sm); }
-  button.danger {
-    background: linear-gradient(180deg, #ff8a87, #f5625e); border-color: rgba(255,120,117,.5);
-    box-shadow: 0 1px 0 rgba(255,255,255,.12) inset, 0 2px 8px rgba(255,120,117,.22);
-  }
-  button.danger:hover { background: linear-gradient(180deg, #ff9d9a, #ff6f6b); }
-  button.sm { padding: 4px 11px; font-size: 12px; border-radius: 6px; }
-
-  /* ---------- 主体 ---------- */
-  main { flex: 1; display: flex; overflow: hidden; min-height: 0; }
-  #chart { flex: 1; height: 100%; min-width: 0; }
-  #side {
-    width: 360px; background: linear-gradient(180deg, var(--panel), #141a24);
-    border-left: 1px solid var(--border); display: flex; flex-direction: column;
-    flex-shrink: 0; overflow: hidden;
-  }
-
-  /* ---------- Tabs ---------- */
-  .tabs {
-    display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0;
-    background: rgba(13,17,23,.4);
-  }
-  .tab {
-    flex: 1; padding: 11px 6px; text-align: center; cursor: pointer; font-size: 13px;
-    color: var(--muted); border-bottom: 2px solid transparent;
-    transition: color .15s, background .15s, border-color .15s;
-    position: relative; user-select: none;
-  }
-  .tab:hover { color: var(--text); background: rgba(255,255,255,.02); }
-  .tab.active {
-    color: var(--accent); border-bottom-color: var(--accent);
-    background: linear-gradient(180deg, transparent, rgba(78,161,255,.07));
-  }
-  .tab-pane { display: none; padding: 18px 16px; overflow-y: auto; flex: 1; }
-  .tab-pane.active { display: block; animation: fade .18s ease; }
-  @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-
-  #side h2 {
-    font-size: 12px; font-weight: 600; color: var(--accent2);
-    margin-bottom: 12px; letter-spacing: .8px; text-transform: uppercase;
-  }
-  .stat {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 8px 2px; border-bottom: 1px solid var(--border-soft); font-size: 13px;
-  }
-  .stat span:first-child { color: var(--muted); }
-  .stat span:last-child { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-
-  /* ---------- 节点详情 ---------- */
-  .node-info { margin-top: 18px; }
-  .node-info .name { font-size: 16px; font-weight: 650; margin-bottom: 6px; letter-spacing: .2px; }
-  .node-info .label {
-    display: inline-block; background: rgba(54,207,201,.12); color: var(--accent2);
-    font-size: 11px; padding: 2px 9px; border-radius: 11px; margin-bottom: 8px;
-    border: 1px solid rgba(54,207,201,.25); font-weight: 500;
-  }
-  .node-info .desc {
-    font-size: 12px; color: var(--muted); line-height: 1.6; margin: 8px 0;
-    max-height: 120px; overflow-y: auto; padding: 8px 10px;
-    background: var(--bg-2); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
-  }
-  .edge-list { margin-top: 8px; }
-  .edge-item {
-    padding: 9px 10px; margin: 6px 0; border: 1px solid var(--border-soft);
-    border-radius: var(--radius-sm); font-size: 12px; cursor: pointer;
-    background: var(--bg-2); transition: border-color .15s, transform .12s, color .15s;
-  }
-  .edge-item:hover { color: var(--accent); border-color: var(--accent); transform: translateX(2px); }
-  .edge-item .type { color: var(--accent2); font-family: var(--mono); font-size: 11px; }
-  .muted { color: var(--muted); font-size: 12px; }
-  .empty {
-    color: var(--faint); font-size: 13px; padding: 28px 12px; text-align: center;
-    line-height: 1.7; border: 1px dashed var(--border-soft); border-radius: var(--radius);
-    background: rgba(255,255,255,.015);
-  }
-
-  /* ---------- 图例 ---------- */
-  .legend { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 16px; }
-  .legend-item {
-    display: flex; align-items: center; gap: 6px; font-size: 11px;
-    padding: 4px 10px; background: var(--bg-2); border-radius: 12px; cursor: pointer;
-    border: 1px solid var(--border-soft); transition: border-color .15s, background .15s, opacity .15s;
-    user-select: none;
-  }
-  .legend-item:hover { border-color: #3a4658; background: #1a212c; }
-  .legend-item.disabled { opacity: .35; text-decoration: line-through; }
-  .legend-dot { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 6px currentColor; }
-
-  /* ---------- 文档卡片 ---------- */
-  .doc-item {
-    padding: 12px; background: var(--bg-2); border: 1px solid var(--border-soft);
-    border-radius: var(--radius); margin-bottom: 10px; font-size: 12px;
-    transition: border-color .15s, box-shadow .15s;
-  }
-  .doc-item:hover { border-color: #38445a; box-shadow: var(--shadow-sm); }
-  .doc-item .doc-name { font-weight: 650; font-size: 13px; margin-bottom: 5px; word-break: break-all; }
-  .doc-item .doc-meta { color: var(--muted); margin-bottom: 9px; font-size: 11px; }
-  .doc-item .doc-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .status-tag {
-    font-size: 10px; padding: 1px 7px; border-radius: 9px; margin-left: 7px;
-    font-weight: 600; letter-spacing: .3px; vertical-align: middle;
-  }
-  .status-tag.processed { background: rgba(149,222,100,.18); color: var(--ok); border: 1px solid rgba(149,222,100,.35); }
-  .status-tag.failed { background: rgba(255,120,117,.18); color: var(--danger); border: 1px solid rgba(255,120,117,.35); }
-  .status-tag.processing { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(78,161,255,.35); }
-
-  /* ---------- Cypher ---------- */
-  #cypher-input {
-    width: 100%; min-height: 76px; background: var(--bg-2); color: var(--text);
-    border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px;
-    font-size: 12px; font-family: var(--mono); resize: vertical; outline: none;
-    transition: border-color .15s, box-shadow .15s;
-  }
-  #cypher-input:focus { border-color: var(--accent); box-shadow: var(--ring); }
-  .cypher-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
-  .cypher-table th, .cypher-table td {
-    border: 1px solid var(--border-soft); padding: 5px 7px; text-align: left;
-    max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .cypher-table th { color: var(--accent2); background: var(--bg-2); font-weight: 600; }
-  .cypher-table tbody tr:nth-child(even) { background: rgba(255,255,255,.015); }
-  .cypher-table tbody tr:hover { background: rgba(78,161,255,.06); }
-
-  /* ---------- 底部问答区 ---------- */
-  #query-box {
-    background: linear-gradient(180deg, rgba(22,28,38,.96), rgba(20,25,34,.96));
-    backdrop-filter: blur(10px);
-    border-top: 1px solid var(--border);
-    padding: 12px 20px 14px; display: flex; flex-direction: column; gap: 10px;
-    flex-shrink: 0; box-shadow: 0 -6px 20px rgba(0,0,0,.25);
-  }
-  #chat-log {
-    max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
-    padding: 2px 4px;
-  }
-  .msg {
-    font-size: 13px; line-height: 1.65; padding: 9px 13px; border-radius: 12px;
-    white-space: pre-wrap; word-break: break-word; position: relative;
-    animation: msgin .18s ease;
-  }
-  @keyframes msgin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-  .msg.user {
-    background: linear-gradient(180deg, #1f2837, #1a212c);
-    align-self: flex-end; max-width: 80%;
-    border: 1px solid var(--border); border-bottom-right-radius: 4px;
-  }
-  .msg.assistant {
-    background: linear-gradient(180deg, rgba(78,161,255,.14), rgba(78,161,255,.09));
-    align-self: flex-start; max-width: 88%;
-    border: 1px solid rgba(78,161,255,.22); border-bottom-left-radius: 4px;
-  }
-  .msg .role { font-size: 10px; color: var(--muted); margin-bottom: 3px; letter-spacing: .3px; }
-  .msg .content { color: var(--text); }
-  .msg .refs {
-    margin-top: 8px; font-size: 11px; color: var(--muted);
-    border-top: 1px solid rgba(255,255,255,.06); padding-top: 5px;
-  }
-  .chat-input-row { display: flex; gap: 10px; align-items: center; }
-  .chat-input-row input { flex: 1; }
-  #session-bar { display: flex; gap: 8px; align-items: center; }
-  #session-bar select { flex: 1; }
-
-  /* ---------- Toast ---------- */
-  #toast {
-    position: fixed; top: 16px; right: 16px; z-index: 9999;
-    display: flex; flex-direction: column; gap: 10px;
-  }
-  .toast {
-    background: linear-gradient(180deg, rgba(27,35,48,.97), rgba(22,28,38,.97));
-    backdrop-filter: blur(10px);
-    border: 1px solid var(--border); border-left: 3px solid var(--accent);
-    color: var(--text); padding: 11px 15px; border-radius: var(--radius-sm);
-    font-size: 13px; max-width: 320px; box-shadow: var(--shadow);
-    animation: slidein .22s cubic-bezier(.2,.7,.3,1);
-  }
-  .toast.error { border-left-color: var(--danger); }
-  .toast.ok { border-left-color: var(--ok); }
-  @keyframes slidein { from { transform: translateX(24px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
-
-  /* ---------- 响应式 ---------- */
-  @media (max-width: 900px) {
-    #side { width: 300px; }
-    .controls input[type="text"] { width: 150px; }
-  }
-  @media (max-width: 720px) {
-    header { gap: 10px; }
-    main { flex-direction: column; }
-    #side { width: 100%; max-height: 45vh; border-left: none; border-top: 1px solid var(--border); }
-    .controls input[type="text"] { width: 100%; }
-  }
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>书阁 · 书籍知识图谱问答助手</title>
+  <link rel="stylesheet" href="/static/app.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/vis-network/standalone/umd/vis-network.min.js"></script>
+  <script defer src="/static/app.js"></script>
 </head>
 <body>
-  <div id="toast"></div>
-  <header>
-    <h1>📚 <span>书籍知识图谱</span></h1>
-    <div class="controls">
-      <select id="book-select"><option value="">加载中…</option></select>
-      <input type="text" id="entity-input" placeholder="输入实体名称（模糊）" />
-      <select id="depth">
-        <option value="1">1 跳</option>
-        <option value="2" selected>2 跳</option>
-        <option value="3">3 跳</option>
-      </select>
-      <button id="search-btn">🔍 查找子图</button>
-      <button class="secondary" id="top-btn">热门实体</button>
-      <button class="secondary" id="reset-btn">重置视图</button>
-      <a href="/settings" style="text-decoration:none;"><button class="secondary" type="button">⚙️ 模型与存储配置</button></a>
+<div class="shell">
+  <!-- 左侧书架与会话栏 -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <span class="brand-title">书阁 · Book QA</span>
+      <button class="icon-btn" id="btn-theme" title="切换日间/夜间主题" aria-label="切换主题">◐</button>
     </div>
-  </header>
 
-  <main>
-    <div id="chart"></div>
-    <aside id="side">
-      <div class="tabs">
-        <div class="tab active" data-tab="overview">图谱概览</div>
-        <div class="tab" data-tab="docs">文档管理</div>
-        <div class="tab" data-tab="cypher">Cypher</div>
-        <div class="tab" data-tab="config">配置</div>
+    <div class="sidebar-scroll">
+      <div>
+        <div class="upload-box" id="upload-box" tabindex="0" role="button" aria-label="上传书籍文件">
+          <strong>上传新书</strong>
+          <span>拖拽或点击导入 PDF / EPUB / DOCX / TXT / MD</span>
+          <input type="file" id="upload-input" accept=".pdf,.epub,.docx,.txt,.md" hidden />
+        </div>
+        <div id="task-banner" class="task-banner" style="display:none; margin-top:8px;"></div>
       </div>
 
-      <div class="tab-pane active" id="pane-overview">
-        <h2>统计</h2>
-        <div class="stat"><span>当前画布节点</span><span id="stat-nodes">—</span></div>
-        <div class="stat"><span>当前画布关系</span><span id="stat-edges">—</span></div>
-        <div class="stat"><span>Neo4j 总节点</span><span id="stat-total">—</span></div>
-        <div class="stat"><span>Neo4j 总关系</span><span id="stat-total-rel">—</span></div>
-        <h2 style="margin-top:16px;">类型图例（点击过滤）</h2>
-        <div class="legend" id="legend"></div>
-        <div class="node-info" id="node-info">
-          <p class="empty">点击节点查看详情<br/>或搜索一个实体开始</p>
+      <div>
+        <div class="side-group-head">
+          <span>书库</span>
+          <button class="side-action" id="btn-refresh-books">刷新</button>
+        </div>
+        <ul class="side-list" id="book-list">
+          <li class="side-empty">正在加载书库…</li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="side-group-head">
+          <span>历史对话</span>
+          <button class="side-action" id="btn-new-session">新对话</button>
+        </div>
+        <ul class="side-list" id="session-list">
+          <li class="side-empty">选择一本书开始阅读问答</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="sidebar-foot">
+      <button class="foot-btn" id="btn-open-settings" data-view="settings">模型与系统设置</button>
+    </div>
+  </aside>
+
+  <!-- 主舞台 -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn menu-toggle" id="btn-menu" aria-label="打开侧边栏">☰</button>
+        <span class="book-heading" id="active-book-title">尚未选择书籍</span>
+        <span class="book-stat" id="active-book-stat"></span>
+      </div>
+
+      <nav class="view-tabs" aria-label="主视图切换">
+        <button class="view-tab active" data-view="chat">对话问答</button>
+        <button class="view-tab" data-view="graph">知识图谱</button>
+        <button class="view-tab" data-view="settings">配置中心</button>
+      </nav>
+    </header>
+
+    <!-- 视图 1：对话问答 -->
+    <section class="view active" id="view-chat">
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-inner" id="chat-messages">
+          <div class="welcome" id="chat-welcome">
+            <h1>与你的书库对话</h1>
+            <p>从左侧选择已导入的书籍，或直接拖入一本新书。支持知识图谱多跳推理、本地 BM25 深度补强与原文出处溯源。</p>
+            <div class="prompts">
+              <button class="prompt-chip" data-prompt="请梳理这本书的核心主线与主要人物关系">梳理核心主线与人物关系</button>
+              <button class="prompt-chip" data-prompt="这本书最关键的三个观点是什么？请给出原文依据">提炼关键观点与原文依据</button>
+              <button class="prompt-chip" data-prompt="请按时间顺序总结书中的重要转折事件">按时间线总结重要转折</button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="tab-pane" id="pane-docs">
-        <h2>上传并导入新书</h2>
-        <div id="upload-zone" style="border:1.5px dashed var(--border);border-radius:8px;padding:14px 12px;text-align:center;cursor:pointer;margin-bottom:12px;transition:border-color .2s,background .2s;">
-          <input type="file" id="doc-upload-input" accept=".pdf,.epub,.docx,.txt,.md" style="display:none;" />
-          <div style="font-size:13px;color:var(--text);">📂 拖拽书籍到此处，或点击选择文件</div>
-          <div class="muted" id="upload-status" style="margin-top:4px;font-size:11px;">支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图</div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea id="chat-input" rows="2" placeholder="输入关于当前书籍的问题，Enter 发送，Shift + Enter 换行…"></textarea>
+          <div class="composer-bar">
+            <div class="composer-opts">
+              <select id="chat-mode" class="mini-select" aria-label="检索模式">
+                <option value="hybrid">混合检索（推荐）</option>
+                <option value="mix">图谱 + 向量深度融合</option>
+                <option value="local">局部细节精读</option>
+                <option value="global">全书宏观概览</option>
+                <option value="naive">纯文本分段检索</option>
+              </select>
+              <label class="toggle-pill" title="启用本地 FTS5 BM25 + 2-hop 证据补强">
+                <input type="checkbox" id="chat-deep-search" checked />
+                <span>深度检索补强</span>
+              </label>
+            </div>
+            <button class="btn-primary" id="btn-send">发送</button>
+          </div>
         </div>
-        <h2>手动导入（已有文件）</h2>
-        <div style="display:flex;gap:8px;margin-bottom:14px;">
-          <input type="text" id="doc-file" placeholder="data/books 下文件名" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 11px;font-size:13px;" />
-          <button class="secondary sm" id="doc-ingest">导入</button>
-          <button class="secondary sm" id="doc-upsert">Upsert</button>
+      </div>
+    </section>
+
+    <!-- 视图 2：知识图谱 -->
+    <section class="view" id="view-graph">
+      <div class="graph-wrap">
+        <div class="graph-toolbar">
+          <input type="text" id="graph-search" placeholder="输入实体名查看关系子图…" />
+          <button class="btn-primary" id="btn-graph-search">查询子图</button>
+          <button class="btn-ghost" id="btn-graph-top">核心实体总览</button>
+          <span class="book-stat" id="graph-meta"></span>
         </div>
-        <div class="muted" style="margin-bottom:10px;">Upsert = 同名已存在则先删后导（用于更新内容）</div>
-        <h2>已导入文档</h2>
-        <div id="doc-list"></div>
+
+        <div class="graph-canvas" id="graph-canvas"></div>
+
+        <aside class="graph-inspector" id="graph-inspector">
+          <h3 id="insp-title">实体详情</h3>
+          <p id="insp-desc"></p>
+          <div style="display:flex; gap:8px;">
+            <button class="btn-primary" id="btn-insp-ask" style="flex:1;">围绕此实体提问</button>
+            <button class="btn-ghost" id="btn-insp-expand">展开邻域</button>
+          </div>
+        </aside>
+
+        <details class="cypher-drawer">
+          <summary>只读 Cypher 查询（面向高级用户）</summary>
+          <div class="cypher-row">
+            <input type="text" id="cypher-input" value="MATCH (n)-[r]->(m) RETURN n.entity_id, type(r), m.entity_id LIMIT 20" />
+            <button class="btn-ghost" id="btn-cypher-run">执行只读查询</button>
+          </div>
+          <pre class="cypher-out" id="cypher-out" style="display:none;"></pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- 视图 3：极简配置中心 -->
+    <section class="view" id="view-settings">
+      <div class="settings-scroll">
+        <div class="settings-inner">
+          <div class="settings-header">
+            <h1>配置中心</h1>
+            <p>通过下拉菜单快速切换模型、解析引擎与存储模式。所有 API Key 均由你自行填写，仅保存在本机 .env 文件中，绝不写入共享配置。</p>
+          </div>
+
+          <!-- 6 项核心下拉配置 -->
+          <div class="cfg-list">
+            <!-- 1. 知识抽取模型 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>知识抽取模型</strong>
+                <span>导入书籍时提取实体与关系，推荐高性价比快速模型</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-extract_llm" class="cfg-select"></select>
+                <div class="cfg-desc" id="desc-extract_llm"></div>
+                <div class="key-line" id="keywrap-extract_llm">
+                  <input type="password" id="s-llm_api_key" class="key-input" placeholder="粘贴抽取模型 API Key（留空保持不变）" autocomplete="new-password" />
+                  <span class="status-pill warn" id="st-llm_api_key">未填写</span>
+                  <button class="btn-ghost" data-test="extract_llm">测试连通性</button>
+                </div>
+                <div class="test-msg" id="tm-extract_llm"></div>
+              </div>
+            </div>
+
+            <!-- 2. 问答生成模型 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>问答生成模型</strong>
+                <span>日常流式对话与总结，可选云端免显卡或本地离线模型</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-query_llm" class="cfg-select"></select>
+                <div class="cfg-desc" id="desc-query_llm"></div>
+                <div class="key-line" id="keywrap-query_llm">
+                  <input type="password" id="s-query_llm_api_key" class="key-input" placeholder="粘贴问答模型 API Key（留空保持不变）" autocomplete="new-password" />
+                  <span class="status-pill warn" id="st-query_llm_api_key">未填写</span>
+                  <button class="btn-ghost" data-test="query_llm">测试连通性</button>
+                </div>
+                <div class="key-line" id="localtest-query_llm" style="display:none;">
+                  <button class="btn-ghost" data-test="query_llm">测试连通性</button>
+                </div>
+                <div class="test-msg" id="tm-query_llm"></div>
+              </div>
+            </div>
+
+            <!-- 3. 向量模型 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>向量模型</strong>
+                <span>负责语义检索与相似度召回</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-embedding" class="cfg-select"></select>
+                <div class="cfg-desc" id="desc-embedding"></div>
+                <div class="key-line" id="keywrap-embedding">
+                  <input type="password" id="s-embedding_api_key" class="key-input" placeholder="粘贴 Embedding API Key（留空保持不变）" autocomplete="new-password" />
+                  <span class="status-pill warn" id="st-embedding_api_key">未填写</span>
+                  <button class="btn-ghost" data-test="embedding">测试连通性</button>
+                </div>
+                <div class="key-line" id="localtest-embedding" style="display:none;">
+                  <button class="btn-ghost" data-test="embedding">测试连通性</button>
+                </div>
+                <div class="test-msg" id="tm-embedding"></div>
+              </div>
+            </div>
+
+            <!-- 4. 重排模型 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>重排模型</strong>
+                <span>对召回片段二次精排，也可关闭以节省费用</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-rerank" class="cfg-select"></select>
+                <div class="cfg-desc" id="desc-rerank"></div>
+                <div class="key-line" id="keywrap-rerank">
+                  <input type="password" id="s-rerank_api_key" class="key-input" placeholder="粘贴 Rerank API Key（留空保持不变）" autocomplete="new-password" />
+                  <span class="status-pill warn" id="st-rerank_api_key">未填写</span>
+                  <button class="btn-ghost" data-test="rerank">测试连通性</button>
+                </div>
+                <div class="test-msg" id="tm-rerank"></div>
+              </div>
+            </div>
+
+            <!-- 5. PDF / OCR 解析 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>PDF / OCR 解析</strong>
+                <span>纯文字书选轻量本地解析；扫描件、公式与表格选 Docling 或 MinerU</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-ocr" class="cfg-select"></select>
+                <div class="cfg-desc" id="desc-ocr"></div>
+                <div class="key-line">
+                  <button class="btn-ghost" data-test="ocr">测试连通性</button>
+                </div>
+                <div class="test-msg" id="tm-ocr"></div>
+              </div>
+            </div>
+
+            <!-- 6. 存储架构收敛 -->
+            <div class="cfg-row">
+              <div class="cfg-label">
+                <strong>存储架构收敛</strong>
+                <span>默认推荐 2 容器轻量组合，大书库可一键切换扩展模式</span>
+              </div>
+              <div class="cfg-controls">
+                <select id="sel-storage_bundle" class="cfg-select">
+                  <option value="lite">轻量本地模式（Memgraph + NanoVectorDB，推荐 · 仅 2 容器）</option>
+                  <option value="scale">扩展集群模式（Neo4j + Qdrant，适合百万级分块）</option>
+                  <option value="custom">自定义存储组合（在下方高级配置中分别指定）</option>
+                </select>
+                <div class="cfg-desc" id="desc-storage_bundle">默认采用 Memgraph 内存图库与本地 NanoVectorDB 向量落盘，省内存且免维护独立向量服务。</div>
+                <div class="key-line">
+                  <button class="btn-ghost" data-test="graph">测试图数据库</button>
+                  <button class="btn-ghost" data-test="vector">测试向量存储</button>
+                </div>
+                <div class="test-msg" id="tm-storage"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 默认折叠的高级配置 -->
+          <details class="advanced-box" id="advanced-panel">
+            <summary>
+              高级配置
+              <span>自定义模型 ID / Base URL、并发与检索护栏、OCR 细项、数据库连接参数</span>
+            </summary>
+            <div class="advanced-body">
+              <div class="adv-section">
+                <h3>模型接口与自定义覆盖</h3>
+                <div class="adv-grid">
+                  <div class="adv-field">
+                    <label for="f-llm_model">抽取模型 ID</label>
+                    <input type="text" id="f-llm_model" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-llm_base_url">抽取模型 Base URL</label>
+                    <input type="text" id="f-llm_base_url" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-llm_model_max_async">抽取最大并发数</label>
+                    <input type="number" id="f-llm_model_max_async" min="1" max="32" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-query_llm_model">问答模型 ID</label>
+                    <input type="text" id="f-query_llm_model" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-query_llm_base_url">问答模型 Base URL</label>
+                    <input type="text" id="f-query_llm_base_url" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-query_llm_model_max_async">问答最大并发数</label>
+                    <input type="number" id="f-query_llm_model_max_async" min="1" max="32" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-embedding_model">向量模型 ID</label>
+                    <input type="text" id="f-embedding_model" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-embedding_base_url">向量模型 Base URL</label>
+                    <input type="text" id="f-embedding_base_url" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-embedding_dim">向量维度 (dim)</label>
+                    <input type="number" id="f-embedding_dim" min="64" max="8192" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-rerank_model">重排模型 ID</label>
+                    <input type="text" id="f-rerank_model" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-rerank_base_url">重排模型 Base URL</label>
+                    <input type="text" id="f-rerank_base_url" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-enable_rerank">启用重排</label>
+                    <select id="f-enable_rerank">
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="adv-section">
+                <h3>OCR 服务端点与识别项</h3>
+                <div class="adv-grid">
+                  <div class="adv-field">
+                    <label for="f-docling_endpoint">Docling 服务地址</label>
+                    <input type="text" id="f-docling_endpoint" placeholder="http://localhost:5001" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-mineru_endpoint">MinerU 服务地址</label>
+                    <input type="text" id="f-mineru_endpoint" placeholder="http://localhost:8001" />
+                  </div>
+                </div>
+                <div class="ocr-checks">
+                  <label class="toggle-pill"><input type="checkbox" id="ocr-opt-i" /><span>识别插图 (i)</span></label>
+                  <label class="toggle-pill"><input type="checkbox" id="ocr-opt-t" /><span>识别表格 (t)</span></label>
+                  <label class="toggle-pill"><input type="checkbox" id="ocr-opt-e" /><span>识别公式 (e)</span></label>
+                  <input type="hidden" id="f-docling_process_options" />
+                </div>
+              </div>
+
+              <div class="adv-section">
+                <h3>图数据库与向量存储连接</h3>
+                <div class="adv-grid">
+                  <div class="adv-field">
+                    <label for="f-graph_storage">图数据库引擎</label>
+                    <select id="f-graph_storage">
+                      <option value="MemgraphStorage">MemgraphStorage（轻量内存图库）</option>
+                      <option value="Neo4JStorage">Neo4JStorage（经典图库）</option>
+                    </select>
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-vector_storage">向量存储引擎</label>
+                    <select id="f-vector_storage">
+                      <option value="NanoVectorDBStorage">NanoVectorDBStorage（本地落盘）</option>
+                      <option value="QdrantVectorDBStorage">QdrantVectorDBStorage（独立服务）</option>
+                    </select>
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-neo4j_uri">Bolt 连接地址</label>
+                    <input type="text" id="f-neo4j_uri" placeholder="bolt://localhost:7687" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-neo4j_username">图库用户名</label>
+                    <input type="text" id="f-neo4j_username" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="s-neo4j_password">图库密码（仅存 .env）</label>
+                    <input type="password" id="s-neo4j_password" placeholder="留空保持不变" autocomplete="new-password" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-qdrant_url">Qdrant 服务地址</label>
+                    <input type="text" id="f-qdrant_url" placeholder="http://localhost:16333" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="s-qdrant_api_key">Qdrant API Key（可选，仅存 .env）</label>
+                    <input type="password" id="s-qdrant_api_key" placeholder="本地 Docker 通常留空" autocomplete="new-password" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="adv-section">
+                <h3>检索策略与护栏</h3>
+                <div class="adv-grid">
+                  <div class="adv-field">
+                    <label for="f-top_k">图谱 Top-K</label>
+                    <input type="number" id="f-top_k" min="5" max="200" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-chunk_top_k">原文分块 Chunk Top-K</label>
+                    <input type="number" id="f-chunk_top_k" min="2" max="50" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-hard_refuse_threshold">硬拒答阈值 (0~1)</label>
+                    <input type="number" id="f-hard_refuse_threshold" step="0.05" min="0" max="1" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-max_upload_size_mb">单文件上传上限 (MB)</label>
+                    <input type="number" id="f-max_upload_size_mb" min="1" max="500" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-language">抽取与回答语言</label>
+                    <input type="text" id="f-language" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-response_type">回答组织形式</label>
+                    <input type="text" id="f-response_type" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-enable_bm25_supplement">BM25 证据补强</label>
+                    <select id="f-enable_bm25_supplement">
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-enable_query_rewrite">多轮指代改写</label>
+                    <select id="f-enable_query_rewrite">
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-include_references">附带原文出处</label>
+                    <select id="f-include_references">
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
       </div>
 
-      <div class="tab-pane" id="pane-cypher">
-        <h2>Cypher 查询（只读）</h2>
-        <textarea id="cypher-input" placeholder="MATCH (n) RETURN labels(n)[0] AS label, count(*) AS cnt"></textarea>
-        <div style="margin-top:8px;">
-          <button class="secondary sm" id="cypher-run">▶ 执行</button>
-          <span class="muted" id="cypher-status" style="margin-left:8px;"></span>
-        </div>
-        <div id="cypher-result"></div>
+      <div class="save-bar">
+        <span class="save-note">配置写入 config.yaml，密钥仅写入本机 .env，保存后重启后端生效</span>
+        <button class="btn-primary" id="btn-save-config">保存配置</button>
       </div>
-
-      <div class="tab-pane" id="pane-config">
-        <h2>配置</h2>
-        <div class="muted" style="margin-bottom:10px;">敏感项（***）只读，走 .env。改值保存后需重启服务生效。</div>
-        <div id="config-form"></div>
-        <div style="margin-top:12px;">
-          <button class="sm" id="config-save">💾 保存</button>
-          <span class="muted" id="config-status" style="margin-left:8px;"></span>
-        </div>
-      </div>
-    </aside>
+    </section>
   </main>
+</div>
 
-  <div id="query-box">
-    <div id="session-bar">
-      <button class="sm" id="s-new">＋ 新会话</button>
-      <select id="s-select" title="历史会话"><option value="">（无）</option></select>
-      <button class="sm secondary" id="s-del">🗑 删除</button>
-    </div>
-    <div id="chat-log"></div>
-    <div class="chat-input-row">
-      <select id="q-mode">
-        <option value="hybrid">hybrid</option>
-        <option value="local">local</option>
-        <option value="global">global</option>
-        <option value="naive">naive</option>
-      </select>
-      <label title="SAG 启发：启用本地 BM25 多轮证据补强" style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;">
-        <input type="checkbox" id="q-deep" /> 深度追查
-      </label>
-      <input type="text" id="q-input" placeholder="基于当前书籍图谱提问…" />
-      <button id="q-btn">💬 提问</button>
-      <button class="secondary" id="q-clear">清空对话</button>
-    </div>
-  </div>
-
-<script>
-const API = ""; // 同源；跨域时填后端地址
-const chart = echarts.init(document.getElementById("chart"), "dark");
-let currentNodes = [], currentEdges = [], disabledLabels = new Set(), currentBook = "";
-
-function currentBookOrWarn() {
-  if (!currentBook) { toast("请先选择或导入一本书", "error"); return ""; }
-  return currentBook;
-}
-
-// ---------- toast ----------
-function toast(msg, kind = "") {
-  const wrap = document.getElementById("toast");
-  const t = document.createElement("div");
-  t.className = "toast " + kind;
-  t.textContent = msg;
-  wrap.appendChild(t);
-  setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .3s"; setTimeout(() => t.remove(), 300); }, 3500);
-}
-
-// ---------- 标签颜色 ----------
-const PALETTE = ["#4ea1ff","#36cfc9","#ffd666","#ff9c6e","#b37feb","#5cdbd3","#ff85c0","#95de64","#ffc069"];
-function colorFor(label) {
-  let h = 0;
-  for (const c of (label || "ENTITY")) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return PALETTE[h % PALETTE.length];
-}
-
-// ---------- 渲染子图 ----------
-function render(sub) {
-  currentNodes = sub.nodes || [];
-  currentEdges = sub.edges || [];
-  document.getElementById("stat-nodes").textContent = currentNodes.length;
-  document.getElementById("stat-edges").textContent = currentEdges.length;
-
-  const visibleNodes = currentNodes.filter(n => !disabledLabels.has(n.label));
-  const visibleIds = new Set(visibleNodes.map(n => n.id));
-  const visibleEdges = currentEdges.filter(e => visibleIds.has(e.source) && visibleIds.has(e.target));
-
-  const nodes = visibleNodes.map(n => {
-    const c = colorFor(n.label);
-    return {
-      id: n.id, name: n.name || n.id,
-      symbolSize: Math.min(60, (n.degree || 1) * 4 + 18),
-      itemStyle: {
-        color: c, borderColor: c, borderWidth: 0,
-        shadowBlur: 10, shadowColor: c + "55",
-      },
-      label: {
-        show: true, color: "#e6eaf0", fontSize: 12, fontWeight: 500,
-        textBorderColor: "#0d1117", textBorderWidth: 2.5, position: "right",
-      },
-      raw: n,
-    };
-  });
-  const links = visibleEdges.map(e => ({
-    source: e.source, target: e.target,
-    label: { show: false, formatter: e.type, fontSize: 10, color: "#8b95a5" },
-    lineStyle: { color: "#3a4452", width: 1, curveness: 0.18, opacity: .85 },
-    raw: e,
-  }));
-
-  chart.setOption({
-    backgroundColor: "transparent",
-    tooltip: {
-      backgroundColor: "rgba(22,28,38,.96)",
-      borderColor: "#2a3340", borderWidth: 1, padding: [8, 12],
-      textStyle: { color: "#e6eaf0", fontSize: 12 },
-      extraCssText: "backdrop-filter: blur(8px); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.45);",
-      formatter: p => {
-        if (p.dataType === "edge") {
-          const e = p.data.raw;
-          return `${e.type}<br/><span class="muted">${e.description || ""}</span>`;
-        }
-        const n = p.data.raw;
-        return `<b>${n.name}</b><br/>类型: ${n.label}<br/>度数: ${n.degree}`;
-      }
-    },
-    series: [{
-      type: "graph", layout: "force", roam: true, draggable: true,
-      force: { repulsion: 240, edgeLength: [60, 170], gravity: 0.08, friction: 0.6 },
-      emphasis: {
-        focus: "adjacency",
-        lineStyle: { width: 2.5, color: "#4ea1ff" },
-        label: { show: true, fontSize: 13, fontWeight: 600 },
-        itemStyle: { shadowBlur: 18 },
-      },
-      edgeSymbol: ["none", "arrow"], edgeSymbolSize: 8,
-      lineStyle: { color: "#3a4452" },
-      data: nodes, links: links,
-    }]
-  }, true);
-}
-
-// ---------- 节点详情 ----------
-chart.on("click", (p) => { if (p.dataType === "node") showNodeInfo(p.data.raw); });
-
-function showNodeInfo(n) {
-  const edges = currentEdges.filter(e => e.source === n.id || e.target === n.id);
-  const safeName = (n.name || "").replace(/'/g, "\\'");
-  const html = `
-    <div class="name">${n.name}</div>
-    <span class="label">${n.label}</span>
-    <div class="muted">度数: ${n.degree}　关联关系: ${edges.length}</div>
-    ${n.description ? `<div class="desc">${n.description}</div>` : ""}
-    <h2 style="margin-top:14px;">关联关系</h2>
-    <div class="edge-list">
-      ${edges.length ? edges.map(e => {
-        const other = e.source === n.id ? e.target : e.source;
-        const otherNode = currentNodes.find(x => x.id === other);
-        const otherName = (otherNode ? otherNode.name : other).replace(/'/g, "\\'");
-        return `<div class="edge-item" onclick="expandNode('${otherName}')">
-          <span class="type">[${e.type}]</span> → ${otherNode ? otherNode.name : other}
-          ${e.description ? `<div class="muted">${e.description}</div>` : ""}
-        </div>`;
-      }).join("") : '<p class="empty">无关联</p>'}
-    </div>
-    <button class="secondary" style="margin-top:12px;width:100%;" onclick="expandNode('${safeName}')">以「${n.name}」为中心展开</button>
-  `;
-  document.getElementById("node-info").innerHTML = html;
-}
-
-window.expandNode = async function(name) {
-  document.getElementById("entity-input").value = name;
-  await loadSubgraph(name);
-};
-
-// ---------- 子图 / 热门 ----------
-async function loadSubgraph(entity, depth) {
-  const book = currentBookOrWarn(); if (!book) return;
-  depth = depth || parseInt(document.getElementById("depth").value);
-  try {
-    const r = await fetch(API + "/graph", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ entity, book, depth, limit: 100 })
-    });
-    const sub = await r.json();
-    if (!sub.nodes || !sub.nodes.length) { toast("未找到实体：" + entity, "error"); return; }
-    render(sub);
-  } catch (e) { toast("查询失败：" + e, "error"); }
-}
-
-async function loadTop() {
-  const book = currentBookOrWarn(); if (!book) return;
-  try {
-    const r = await fetch(API + "/graph/top", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ book, limit: 40 })
-    });
-    const sub = await r.json();
-    if (!sub.nodes || !sub.nodes.length) { toast("该书图谱为空", "error"); return; }
-    render({ nodes: sub.nodes, edges: [] });
-    document.getElementById("node-info").innerHTML =
-      `<h2>热门实体</h2><p class="muted">点击节点查看关联，或输入名称搜索子图。</p>`;
-  } catch (e) { toast("查询失败：" + e, "error"); }
-}
-
-// ---------- 统计 + 图例 ----------
-async function loadStats() {
-  try {
-    const url = currentBook ? API + "/stats?book=" + encodeURIComponent(currentBook) : API + "/stats";
-    const r = await fetch(url);
-    const s = await r.json();
-    document.getElementById("stat-total").textContent = s.total_nodes;
-    document.getElementById("stat-total-rel").textContent = s.total_relationships;
-    renderLegend(s.node_counts_by_label || {});
-  } catch (e) { /* Neo4j 可能未启动 */ }
-}
-
-function renderLegend(counts) {
-  const el = document.getElementById("legend");
-  const labels = Object.keys(counts);
-  if (!labels.length) { el.innerHTML = '<span class="muted">无类型数据</span>'; return; }
-  el.innerHTML = labels.map(lbl => {
-    const c = colorFor(lbl);
-    const dis = disabledLabels.has(lbl) ? "disabled" : "";
-    return `<div class="legend-item ${dis}" onclick="toggleLabel('${lbl}')">
-      <span class="legend-dot" style="background:${c}"></span>${lbl} (${counts[lbl]})
-    </div>`;
-  }).join("");
-}
-
-window.toggleLabel = function(lbl) {
-  if (disabledLabels.has(lbl)) disabledLabels.delete(lbl);
-  else disabledLabels.add(lbl);
-  render(currentNodes.length ? { nodes: currentNodes, edges: currentEdges } : { nodes: [], edges: [] });
-  // 刷新图例状态
-  const url = currentBook ? API + "/stats?book=" + encodeURIComponent(currentBook) : API + "/stats";
-  fetch(url).then(r => r.json()).then(s => renderLegend(s.node_counts_by_label || {}));
-};
-
-// ---------- 文档管理 ----------
-async function loadDocs() {
-  try {
-    const r = await fetch(API + "/documents");
-    const docs = await r.json();
-    const el = document.getElementById("doc-list");
-    if (!docs.length) { el.innerHTML = '<p class="empty">暂无文档</p>'; return; }
-    el.innerHTML = docs.map(d => {
-      const st = (d.status || "").toLowerCase();
-      return `<div class="doc-item">
-        <div class="doc-name">${d.file_path}<span class="status-tag ${st}">${d.status}</span></div>
-        <div class="doc-meta">${d.chunks_count} chunks · ${new Date((d.created_at||0)*1000).toLocaleString()}</div>
-        <div class="doc-actions">
-          <button class="secondary sm" onclick="refreshDoc('${d.file_path}')">刷新</button>
-          <button class="danger sm" onclick="deleteDoc('${d.file_path}')">删除</button>
-          <button class="secondary sm" onclick="selectBook('${d.file_path}')">查看图谱</button>
-        </div>
-      </div>`;
-    }).join("");
-    // 同步填充顶部书籍选择器
-    const sel = document.getElementById("book-select");
-    const cur = sel.value;
-    sel.innerHTML = docs.filter(d => d.status === "processed")
-      .map(d => `<option value="${d.file_path}">${d.file_path}</option>`).join("") ||
-      '<option value="">暂无书籍</option>';
-    if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
-    else if (sel.options[0] && sel.options[0].value) { sel.value = sel.options[0].value; onBookChange(); }
-  } catch (e) { toast("加载文档失败：" + e, "error"); }
-}
-
-window.selectBook = function(book) {
-  document.getElementById("book-select").value = book;
-  onBookChange();
-  document.querySelector('.tab[data-tab="overview"]').click();
-};
-
-function onBookChange() {
-  currentBook = document.getElementById("book-select").value;
-  if (!currentBook) return;
-  disabledLabels.clear();
-  chart.clear();
-  loadStats();
-  loadTop();
-}
-
-async function pollTask(taskId, label) {
-  // 轮询 /tasks/{id} 直到 done/failed；返回结果或抛错。
-  while (true) {
-    await new Promise(r => setTimeout(r, 2000));
-    const r = await fetch(API + "/tasks/" + taskId);
-    if (!r.ok) throw new Error("任务查询失败");
-    const t = await r.json();
-    if (t.status === "done") return t.result;
-    if (t.status === "failed") throw new Error(t.error || "任务失败");
-  }
-}
-
-async function ingestFile(upsert) {
-  const file = document.getElementById("doc-file").value.trim();
-  if (!file) { toast("请输入文件名", "error"); return; }
-  const url = upsert ? "/documents/upsert" : "/ingest";
-  toast(upsert ? "Upsert 中（可能需数十秒）…" : "导入中…");
-  try {
-    const r = await fetch(API + url, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ file, max_chunks: null })
-    });
-    const data = await r.json();
-    if (!r.ok) { toast((data.detail || "导入失败"), "error"); return; }
-    if (data.task_id) {
-      // 异步任务：轮询
-      await pollTask(data.task_id, upsert ? "Upsert" : "导入");
-    }
-    toast((upsert ? "Upsert 完成" : "导入完成") + "：" + (file), "ok");
-    await loadDocs();
-    // 选中新导入的书并查看其图谱
-    const sel = document.getElementById("book-select");
-    if ([...sel.options].some(o => o.value === file)) { sel.value = file; onBookChange(); }
-    else loadStats();
-  } catch (e) { toast("导入失败：" + e, "error"); }
-}
-
-window.deleteDoc = async function(name) {
-  if (!confirm(`删除「${name}」？将清除其独立图谱、向量与 KV。`)) return;
-  try {
-    const r = await fetch(API + "/documents/" + encodeURIComponent(name), { method: "DELETE" });
-    if (!r.ok) { const e = await r.json(); toast(e.detail || "删除失败", "error"); return; }
-    toast("已删除：" + name, "ok");
-    loadDocs();
-    if (currentBook === name) { currentBook = ""; chart.clear(); }
-    loadStats();
-  } catch (e) { toast("删除失败：" + e, "error"); }
-};
-
-window.refreshDoc = async function(name) {
-  toast("刷新中（删旧重导）…");
-  try {
-    const r = await fetch(API + `/documents/${encodeURIComponent(name)}/refresh`, {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ file: name, max_chunks: null })
-    });
-    const data = await r.json();
-    if (!r.ok) { toast(data.detail || "刷新失败", "error"); return; }
-    if (data.task_id) {
-      await pollTask(data.task_id, "刷新");
-    }
-    toast("已刷新：" + name, "ok");
-    loadDocs(); loadStats(); loadTop();
-  } catch (e) { toast("刷新失败：" + e, "error"); }
-};
-
-// ---------- Cypher 控制台 ----------
-async function runCypher() {
-  const cy = document.getElementById("cypher-input").value.trim();
-  if (!cy) return;
-  document.getElementById("cypher-status").textContent = "执行中…";
-  try {
-    const r = await fetch(API + "/cypher", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ cypher: cy, limit: 100 })
-    });
-    const data = await r.json();
-    if (!r.ok) { document.getElementById("cypher-status").textContent = ""; toast(data.detail || "执行失败", "error"); return; }
-    const rows = data.rows || [];
-    document.getElementById("cypher-status").textContent = `${rows.length} 行`;
-    if (!rows.length) { document.getElementById("cypher-result").innerHTML = '<p class="empty">无结果</p>'; return; }
-    const cols = Object.keys(rows[0]);
-    document.getElementById("cypher-result").innerHTML =
-      `<table class="cypher-table"><thead><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr></thead>
-       <tbody>${rows.map(rw => `<tr>${cols.map(c => `<td title="${rw[c]}">${rw[c]}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-  } catch (e) { document.getElementById("cypher-status").textContent = ""; toast("执行失败：" + e, "error"); }
-}
-
-// ---------- 多轮问答 ----------
-let chatHistory = [];
-const chatLog = document.getElementById("chat-log");
-// 会话管理：localStorage 持久 user_id + 当前会话 id
-const userId = localStorage.getItem("bk_user_id") || (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
-localStorage.setItem("bk_user_id", userId);
-let currentSessionId = null;
-const sSelect = document.getElementById("s-select");
-
-// 渲染单条消息（可附带 refs）
-function renderMsg(role, content, refs) {
-  const els = addMsg(role, content);
-  if (refs && refs.length) {
-    els.refs.style.display = "block";
-    els.refs.innerHTML = "📎 出处：" + refs.map(r => r.file_path).filter((v,i,a)=>a.indexOf(v)===i).join(", ");
-  }
-  return els;
-}
-
-// 加载会话列表到下拉
-async function loadSessions() {
-  try {
-    const r = await fetch(API + `/sessions?user_id=${encodeURIComponent(userId)}`);
-    if (!r.ok) { toast("加载会话列表失败", "error"); return; }
-    const list = await r.json();
-    sSelect.innerHTML = '<option value="">（无）</option>' + list.map(s =>
-      `<option value="${s.id}">${escapeHtml(s.title || s.book || s.id.slice(0,8))} · ${escapeHtml(s.book)}</option>`
-    ).join("");
-    if (currentSessionId) sSelect.value = currentSessionId;
-  } catch (e) { toast("加载会话列表失败：" + e, "error"); }
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
-}
-
-// 新建会话
-async function newSession() {
-  const book = currentBookOrWarn(); if (!book) return false;
-  const mode = document.getElementById("q-mode").value;
-  try {
-    const r = await fetch(API + "/sessions", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ user_id: userId, book, mode })
-    });
-    if (!r.ok) { toast("新建会话失败", "error"); return false; }
-    const s = await r.json();
-    currentSessionId = s.id;
-    chatHistory = []; chatLog.innerHTML = "";
-    await loadSessions();
-    sSelect.value = currentSessionId;
-    return true;
-  } catch (e) { toast("新建会话失败：" + e, "error"); return false; }
-}
-
-// 选择历史会话：加载消息并渲染
-async function selectSession(id) {
-  if (!id) { currentSessionId = null; chatHistory = []; chatLog.innerHTML = ""; return; }
-  try {
-    const r = await fetch(API + `/sessions/${encodeURIComponent(id)}?user_id=${encodeURIComponent(userId)}`);
-    if (!r.ok) { if (r.status === 404) toast("会话不存在或已删除", "error"); return; }
-    const s = await r.json();
-    currentSessionId = s.id;
-    chatLog.innerHTML = "";
-    chatHistory = [];
-    // 切到该会话的书
-    if (s.book && s.book !== currentBook) {
-      const sel = document.getElementById("book-select");
-      if ([...sel.options].some(o => o.value === s.book)) { sel.value = s.book; onBookChange(); }
-    }
-    document.getElementById("q-mode").value = s.mode || "hybrid";
-    for (const m of (s.messages || [])) {
-      renderMsg(m.role, m.content, m.refs);
-      // 重建内存历史用于多轮上下文回传
-      chatHistory.push({ role: m.role, content: m.content });
-    }
-    if (chatHistory.length > 12) chatHistory = chatHistory.slice(-12);
-  } catch (e) { toast("加载会话失败：" + e, "error"); }
-}
-
-// 删除当前会话
-async function deleteSession() {
-  if (!currentSessionId) { toast("当前无会话可删除", "error"); return; }
-  if (!confirm("确认删除当前会话？")) return;
-  try {
-    const r = await fetch(API + `/sessions/${encodeURIComponent(currentSessionId)}?user_id=${encodeURIComponent(userId)}`, { method: "DELETE" });
-    if (r.status === 204) {
-      toast("会话已删除", "ok");
-      currentSessionId = null; chatHistory = []; chatLog.innerHTML = "";
-      await loadSessions();
-    } else if (r.status === 404) { toast("会话不存在", "error"); await loadSessions(); }
-    else { toast("删除失败", "error"); }
-  } catch (e) { toast("删除失败：" + e, "error"); }
-}
-
-function addMsg(role, content) {
-  const div = document.createElement("div");
-  div.className = "msg " + role;
-  div.innerHTML = `<div class="role">${role === "user" ? "🧑 你" : "🤖 助手"}</div><div class="content"></div><div class="refs" style="display:none"></div>`;
-  div.querySelector(".content").textContent = content;
-  chatLog.appendChild(div);
-  chatLog.scrollTop = chatLog.scrollHeight;
-  return { content: div.querySelector(".content"), refs: div.querySelector(".refs") };
-}
-
-async function askQuestion() {
-  const q = document.getElementById("q-input").value.trim();
-  if (!q) return;
-  const mode = document.getElementById("q-mode").value;
-  const deepSearch = !!document.getElementById("q-deep")?.checked;
-  const book = currentBookOrWarn(); if (!book) return;
-  // 无当前会话则自动新建一个
-  if (!currentSessionId) { if (!(await newSession())) return; }
-  document.getElementById("q-input").value = "";
-
-  addMsg("user", q);
-  const els = addMsg("assistant", "");
-  els.content.textContent = "思考中…";
-
-  try {
-    const resp = await fetch(API + "/chat", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ question: q, mode, history: chatHistory, book, deep_search: deepSearch, session_id: currentSessionId, user_id: userId })
-    });
-    if (!resp.ok) { els.content.textContent = "请求失败：" + resp.status; return; }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "", answer = "", refs = [];
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split("\n");
-      buf = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const evt = JSON.parse(line.slice(6));
-        if (evt.type === "references") {
-          refs = evt.content || [];
-        } else if (evt.type === "token") {
-          if (!answer) els.content.textContent = "";
-          answer += evt.content;
-          els.content.textContent = answer;
-          chatLog.scrollTop = chatLog.scrollHeight;
-        } else if (evt.type === "queue") {
-          if (!answer) els.content.textContent = `⏳ 排队中，前方还有 ${evt.ahead} 个请求…`;
-        } else if (evt.type === "ping") {
-          /* SSE 心跳，忽略 */
-        } else if (evt.type === "refuse") {
-          els.content.textContent = "⚠️ " + evt.content; return;
-        } else if (evt.type === "error") {
-          els.content.textContent = "❌ " + evt.content; return;
-        } else if (evt.type === "done") { break; }
-      }
-    }
-    if (refs.length) {
-      els.refs.style.display = "block";
-      els.refs.innerHTML = "📎 出处：" + refs.map(r => r.file_path).filter((v,i,a)=>a.indexOf(v)===i).join(", ");
-    }
-    if (answer) {
-      chatHistory.push({ role: "user", content: q });
-      chatHistory.push({ role: "assistant", content: answer });
-      if (chatHistory.length > 12) chatHistory = chatHistory.slice(-12);
-      // 后端已持久化，刷新下拉标题
-      loadSessions();
-    }
-  } catch (e) { els.content.textContent = "查询失败：" + e; }
-}
-
-// ---------- 事件绑定 ----------
-document.getElementById("search-btn").onclick = () => {
-  const v = document.getElementById("entity-input").value.trim();
-  if (v) loadSubgraph(v);
-};
-document.getElementById("entity-input").addEventListener("keydown", e => {
-  if (e.key === "Enter") document.getElementById("search-btn").click();
-});
-document.getElementById("top-btn").onclick = loadTop;
-document.getElementById("reset-btn").onclick = () => { chart.clear(); disabledLabels.clear(); loadTop(); };
-document.getElementById("q-btn").onclick = askQuestion;
-document.getElementById("q-clear").onclick = () => { chatHistory = []; chatLog.innerHTML = ""; };
-document.getElementById("q-input").addEventListener("keydown", e => { if (e.key === "Enter") askQuestion(); });
-document.getElementById("s-new").onclick = newSession;
-document.getElementById("s-del").onclick = deleteSession;
-sSelect.onchange = () => selectSession(sSelect.value);
-document.getElementById("doc-ingest").onclick = () => ingestFile(false);
-document.getElementById("doc-upsert").onclick = () => ingestFile(true);
-
-// ---------- 拖拽 / 选择文件上传 ----------
-const uploadZone = document.getElementById("upload-zone");
-const uploadInput = document.getElementById("doc-upload-input");
-const uploadStatus = document.getElementById("upload-status");
-
-async function uploadBookFile(file) {
-  if (!file) return;
-  uploadStatus.textContent = `正在上传 ${file.name}…`;
-  const fd = new FormData();
-  fd.append("file", file);
-  fd.append("auto_ingest", "true");
-  try {
-    const r = await fetch(API + "/documents/upload", { method: "POST", body: fd });
-    const data = await r.json();
-    if (!r.ok) {
-      uploadStatus.textContent = "支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图";
-      toast(data.detail || "上传失败", "error");
-      return;
-    }
-    toast(`已上传 ${data.filename}，后台开始建图…`, "ok");
-    uploadStatus.textContent = `已上传 ${data.filename}，正在构建知识图谱与 BM25 索引…`;
-    if (data.task_id && typeof pollTask === "function") {
-      pollTask(data.task_id, data.filename);
-    } else {
-      loadDocs();
-    }
-  } catch (e) {
-    uploadStatus.textContent = "支持 PDF / EPUB / DOCX / TXT / MD，上传后自动建图";
-    toast("上传失败：" + e, "error");
-  }
-}
-
-uploadZone.onclick = () => uploadInput.click();
-uploadInput.onchange = () => { if (uploadInput.files[0]) uploadBookFile(uploadInput.files[0]); uploadInput.value = ""; };
-uploadZone.addEventListener("dragover", e => { e.preventDefault(); uploadZone.style.borderColor = "var(--accent)"; });
-uploadZone.addEventListener("dragleave", () => { uploadZone.style.borderColor = "var(--border)"; });
-uploadZone.addEventListener("drop", e => {
-  e.preventDefault();
-  uploadZone.style.borderColor = "var(--border)";
-  if (e.dataTransfer.files[0]) uploadBookFile(e.dataTransfer.files[0]);
-});
-document.getElementById("cypher-run").onclick = runCypher;
-document.getElementById("cypher-input").addEventListener("keydown", e => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) runCypher();
-});
-document.getElementById("book-select").onchange = onBookChange;
-// 导入/删除后刷新书籍列表
-async function refreshBooksAndGraph() { await loadDocs(); }
-
-// ===== 配置面板（7B）=====
-async function loadConfig() {
-  const form = document.getElementById("config-form");
-  document.getElementById("config-status").textContent = "";
-  try {
-    const r = await fetch(API + "/config");
-    if (!r.ok) { const e = await r.json(); toast(e.detail || "加载配置失败", "error"); return; }
-    const data = await r.json();
-    form.innerHTML = "";
-    for (const g of data.groups) {
-      const sect = document.createElement("div");
-      sect.style.marginBottom = "14px";
-      const h = document.createElement("div");
-      h.className = "muted";
-      h.style.fontSize = "12px";
-      h.style.marginBottom = "4px";
-      h.textContent = g.label;
-      sect.appendChild(h);
-      for (const f of g.fields) {
-        const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.gap = "8px";
-        row.style.marginBottom = "6px";
-        const lbl = document.createElement("label");
-        lbl.textContent = f.name;
-        lbl.style.flex = "0 0 180px";
-        lbl.style.fontSize = "12px";
-        lbl.style.fontFamily = "monospace";
-        const inp = document.createElement("input");
-        inp.type = (f.type === "bool") ? "text" : "text";
-        inp.value = (f.value === null || f.value === undefined) ? "" : String(f.value);
-        inp.dataset.field = f.name;
-        inp.dataset.type = f.type;
-        inp.style.flex = "1";
-        inp.style.background = "var(--bg)";
-        inp.style.color = "var(--text)";
-        inp.style.border = "1px solid var(--border)";
-        inp.style.borderRadius = "6px";
-        inp.style.padding = "5px 9px";
-        inp.style.fontSize = "12px";
-        if (f.is_secret) { inp.disabled = true; inp.style.opacity = "0.6"; }
-        if (f.type === "bool") inp.placeholder = "true / false";
-        row.appendChild(lbl);
-        row.appendChild(inp);
-        sect.appendChild(row);
-      }
-      form.appendChild(sect);
-    }
-  } catch (e) { toast("加载配置失败", "error"); }
-}
-async function saveConfig() {
-  const inputs = document.querySelectorAll("#config-form input");
-  const updates = {};
-  inputs.forEach(inp => {
-    if (inp.disabled) return;  // 跳过敏感只读字段
-    updates[inp.dataset.field] = inp.value;
-  });
-  document.getElementById("config-status").textContent = "保存中…";
-  try {
-    const r = await fetch(API + "/config", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(updates),
-    });
-    if (!r.ok) { const e = await r.json(); toast(e.detail || "保存失败", "error"); document.getElementById("config-status").textContent = ""; return; }
-    const data = await r.json();
-    document.getElementById("config-status").textContent = "";
-    toast(`已保存 ${data.saved.length} 项，需重启服务生效`, "ok");
-  } catch (e) { toast("保存失败", "error"); document.getElementById("config-status").textContent = ""; }
-}
-document.getElementById("config-save").onclick = saveConfig;
-
-// tab 切换
-document.querySelectorAll(".tab").forEach(t => {
-  t.onclick = () => {
-    document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
-    document.querySelectorAll(".tab-pane").forEach(x => x.classList.remove("active"));
-    t.classList.add("active");
-    document.getElementById("pane-" + t.dataset.tab).classList.add("active");
-    if (t.dataset.tab === "docs") loadDocs();
-    if (t.dataset.tab === "config") loadConfig();
-  };
-});
-
-window.addEventListener("resize", () => chart.resize());
-
-// 初始化：拉文档列表 → 填充书籍选择器 → 自动选第一本并加载其图谱
-loadDocs();
-// 加载该用户的历史会话列表
-loadSessions();
-</script>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
