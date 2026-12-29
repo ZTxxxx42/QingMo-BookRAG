@@ -1,33 +1,37 @@
-"""会话持久化存储（JSON 文件）。
+"""会话持久化存储（SQLite WAL 模式）。
 
-为无状态的 ``/chat`` 增加跨刷新的会话历史：每个会话一个 JSON 文件，
-外加一个扁平索引文件 ``index.json`` 供列表查询，避免读全部会话文件。
-
-存储布局（``settings.session_dir`` 下）::
-
-    sessions/
-      <session_id>.json   # 单会话完整内容（含 messages）
-      index.json          # [{id, user_id, title, book, mode, created_at, updated_at}, ...]
-
-会话按 ``user_id`` 归属（前端 localStorage 生成的持久 UUID，无登录体系）。
-所有写操作经模块级 ``asyncio.Lock`` 串行化，保证索引读-改-写的原子性。
-日志走 ``book_kg.session`` 命名空间，由 ``logging_config`` 统一落 ``logs/app.log``。
+相比早期 JSON 文件 + index.json 方案：
+- 消除每次追加消息时的全量索引重写；
+- 内置 ``session_id`` 白名单校验，彻底阻断路径穿越与非法 ID；
+- 外键级联删除，保证 sessions 与 messages 事务一致性；
+- 保持既有函数签名与返回结构 100% 兼容。
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 from config import settings
+from src.db import get_conn
 
 logger = logging.getLogger("book_kg.session")
 
-# 索引读-改-写串行化锁（单进程 asyncio 足够）。
+# 写操作串行化锁（保留模块级 _lock 供测试夹具重置）
 _lock = asyncio.Lock()
+
+# session_id 严格白名单：仅允许字母、数字、下划线、连字符，长度 1..64
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_session_id(session_id: str) -> str:
+    """校验 session_id 格式，防路径穿越或注入。非法时抛出 ValueError。"""
+    if not session_id or not _SESSION_ID_RE.match(session_id):
+        raise ValueError("session_id 格式非法")
+    return session_id
 
 
 def _now_iso() -> str:
@@ -35,136 +39,156 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _session_path(session_id: str) -> Path:
-    return settings.session_dir / f"{session_id}.json"
-
-
-def _index_path() -> Path:
-    return settings.session_dir / "index.json"
-
-
-def _read_index() -> list[dict]:
-    """读索引文件；不存在/损坏返回空列表。"""
-    p = _index_path()
-    if not p.exists():
-        return []
-    try:
-        with p.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        logger.exception("index.json 解析失败，回退为空索引")
-        return []
-
-
-def _write_index(index: list[dict]) -> None:
-    """原子写索引：先写临时文件再 replace，避免并发/中断产生半截文件。"""
-    _ensure_dir()
-    p = _index_path()
-    tmp = p.with_suffix(".json.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(index, f, ensure_ascii=False, indent=2)
-    tmp.replace(p)
-
-
-def _write_session(session: dict) -> None:
-    _ensure_dir()
-    p = _session_path(session["id"])
-    tmp = p.with_suffix(".json.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(session, f, ensure_ascii=False, indent=2)
-    tmp.replace(p)
-
-
-def _ensure_dir() -> None:
-    """防御性确保会话目录存在（即使启动时未调 ensure_dirs 也能写）。"""
-    settings.session_dir.mkdir(parents=True, exist_ok=True)
-
-
-def _summary(session: dict) -> dict:
-    """从完整会话字典提取索引项（不含 messages）。"""
-    return {
-        "id": session["id"],
-        "user_id": session["user_id"],
-        "title": session["title"],
-        "book": session["book"],
-        "mode": session["mode"],
-        "created_at": session["created_at"],
-        "updated_at": session["updated_at"],
-    }
-
-
-async def create_session(user_id: str, book: str, mode: str, title: str | None = None) -> dict:
-    """创建新会话，返回完整会话字典（含空 messages）。"""
+def _create_session_sync(user_id: str, book: str, mode: str, title: str | None) -> dict:
     sid = uuid.uuid4().hex
     now = _now_iso()
-    session = {
+    t = title or ""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO sessions (id, user_id, title, book, mode, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sid, user_id, t, book, mode, now, now),
+        )
+    return {
         "id": sid,
         "user_id": user_id,
-        "title": title or "",
+        "title": t,
         "book": book,
         "mode": mode,
         "created_at": now,
         "updated_at": now,
         "messages": [],
     }
+
+
+def _list_sessions_sync(user_id: str) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, title, book, mode, created_at, updated_at
+              FROM sessions
+             WHERE user_id = ?
+             ORDER BY updated_at DESC, rowid DESC
+            """,
+            (user_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _get_session_sync(session_id: str, user_id: str) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT id, user_id, title, book, mode, created_at, updated_at
+              FROM sessions
+             WHERE id = ? AND user_id = ?
+            """,
+            (session_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        msg_rows = conn.execute(
+            """
+            SELECT role, content, refs_json, created_at
+              FROM messages
+             WHERE session_id = ?
+             ORDER BY id ASC
+            """,
+            (session_id,),
+        ).fetchall()
+    session = dict(row)
+    session["messages"] = [
+        {
+            "role": m["role"],
+            "content": m["content"],
+            "refs": json.loads(m["refs_json"]) if m["refs_json"] else [],
+            "created_at": m["created_at"],
+        }
+        for m in msg_rows
+    ]
+    return session
+
+
+def _delete_session_sync(session_id: str, user_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        )
+        return cur.rowcount > 0
+
+
+def _append_message_sync(
+    session_id: str,
+    user_id: str,
+    role: str,
+    content: str,
+    refs: list | None,
+) -> dict | None:
+    now = _now_iso()
+    refs_json = json.dumps(refs or [], ensure_ascii=False)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, title FROM sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            """
+            INSERT INTO messages (session_id, role, content, refs_json, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, role, content, refs_json, now),
+        )
+        new_title = row["title"]
+        if not new_title and role == "user":
+            new_title = content[: settings.session_title_length]
+        conn.execute(
+            "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+            (new_title, now, session_id),
+        )
+    return _get_session_sync(session_id, user_id)
+
+
+async def create_session(user_id: str, book: str, mode: str, title: str | None = None) -> dict:
+    """创建新会话，返回完整会话字典（含空 messages）。"""
     async with _lock:
-        _write_session(session)
-        index = _read_index()
-        index.append(_summary(session))
-        _write_index(index)
-    logger.info("session created: id=%s user=%s book=%s mode=%s", sid, user_id, book, mode)
+        session = await asyncio.to_thread(_create_session_sync, user_id, book, mode, title)
+    logger.info(
+        "session created: id=%s user=%s book=%s mode=%s",
+        session["id"], user_id, book, mode,
+    )
     return session
 
 
 async def list_sessions(user_id: str) -> list[dict]:
     """列出某用户的会话索引项，按 updated_at 降序。"""
-    index = _read_index()
-    items = [it for it in index if it.get("user_id") == user_id]
-    items.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
-    return items
+    return await asyncio.to_thread(_list_sessions_sync, user_id)
 
 
 async def get_session(session_id: str, user_id: str) -> dict | None:
-    """读单会话完整内容；不存在或归属不符返回 None。"""
-    p = _session_path(session_id)
-    if not p.exists():
-        return None
+    """读单会话完整内容；非法 ID、不存在或归属不符返回 None。"""
     try:
-        with p.open("r", encoding="utf-8") as f:
-            session = json.load(f)
-    except Exception:
-        logger.exception("session 文件解析失败: id=%s", session_id)
+        validate_session_id(session_id)
+    except ValueError:
         return None
-    if session.get("user_id") != user_id:
-        # 越权访问：对调用方表现为不存在。
-        return None
-    return session
+    return await asyncio.to_thread(_get_session_sync, session_id, user_id)
 
 
 async def delete_session(session_id: str, user_id: str) -> bool:
-    """删除会话；不存在或归属不符返回 False。"""
+    """删除会话；非法 ID、不存在或归属不符返回 False。"""
+    try:
+        validate_session_id(session_id)
+    except ValueError:
+        return False
     async with _lock:
-        p = _session_path(session_id)
-        if not p.exists():
-            return False
-        try:
-            with p.open("r", encoding="utf-8") as f:
-                session = json.load(f)
-        except Exception:
-            logger.exception("session 文件解析失败（删除前）: id=%s", session_id)
-            return False
-        if session.get("user_id") != user_id:
-            return False
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            pass
-        index = _read_index()
-        index = [it for it in index if it.get("id") != session_id]
-        _write_index(index)
-    logger.info("session deleted: id=%s user=%s", session_id, user_id)
-    return True
+        ok = await asyncio.to_thread(_delete_session_sync, session_id, user_id)
+    if ok:
+        logger.info("session deleted: id=%s user=%s", session_id, user_id)
+    return ok
 
 
 async def append_message(
@@ -174,50 +198,18 @@ async def append_message(
     content: str,
     refs: list | None = None,
 ) -> dict | None:
-    """向会话追加一条消息，更新 updated_at 与索引。
-
-    首条 user 消息时用其内容前缀设置会话标题（若标题为空）。
-    不存在或归属不符返回 None。
-    """
+    """向会话追加一条消息，更新 updated_at 与首条标题。"""
+    try:
+        validate_session_id(session_id)
+    except ValueError:
+        return None
     async with _lock:
-        p = _session_path(session_id)
-        if not p.exists():
-            return None
-        try:
-            with p.open("r", encoding="utf-8") as f:
-                session = json.load(f)
-        except Exception:
-            logger.exception("session 文件解析失败（追加前）: id=%s", session_id)
-            return None
-        if session.get("user_id") != user_id:
-            return None
-
-        now = _now_iso()
-        session["messages"].append({
-            "role": role,
-            "content": content,
-            "refs": refs or [],
-            "created_at": now,
-        })
-        # 首条 user 消息设置标题
-        if not session.get("title") and role == "user":
-            session["title"] = content[: settings.session_title_length]
-        session["updated_at"] = now
-        _write_session(session)
-
-        # 同步索引
-        index = _read_index()
-        summ = _summary(session)
-        for i, it in enumerate(index):
-            if it.get("id") == session_id:
-                index[i] = summ
-                break
-        else:
-            index.append(summ)
-        _write_index(index)
-
-    logger.info(
-        "session message appended: id=%s user=%s role=%s chars=%d",
-        session_id, user_id, role, len(content),
-    )
+        session = await asyncio.to_thread(
+            _append_message_sync, session_id, user_id, role, content, refs
+        )
+    if session is not None:
+        logger.info(
+            "session message appended: id=%s user=%s role=%s chars=%d",
+            session_id, user_id, role, len(content),
+        )
     return session

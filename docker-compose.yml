@@ -121,6 +121,7 @@ services:
       - ./rag_storage:/app/rag_storage     # KV + doc_status（已导入图谱持久化）
       - ./data:/app/data                   # 书籍文件
       - ./logs:/app/logs                   # 轮转日志
+      - ./sessions:/app/sessions           # SQLite 会话与异步导入任务持久化
     restart: unless-stopped
 
 volumes:
