@@ -1,27 +1,27 @@
-# 配置文件示例。复制为 config.yaml 后按需修改，或直接通过 /settings 界面保存。
-# 优先级：环境变量（.env） > config.yaml > 代码默认值。
-# 所有敏感密钥（*_api_key / neo4j_password）只保存在本地 .env，绝不写入本文件。
+# 青墨书斋业务配置文件示例。
+# 复制为 config.yaml 或直接在 /settings 页面保存，优先级高于 .env 环境变量并支持运行时热生效。
+# 所有敏感密钥（*_api_key / neo4j_password / admin_api_token）仅保存在本地 .env，绝不写入本文件。
 
 # ===== 抽取与问答模型 =====
 llm_binding: openai
 llm_base_url: https://api.deepseek.com/v1
-llm_model: deepseek-flash
+llm_model: deepseek-chat
 llm_streaming: true
 llm_model_max_async: 4
 
 query_llm_base_url: https://api.deepseek.com/v1
-query_llm_model: deepseek-flash
+query_llm_model: deepseek-chat
 query_llm_streaming: true
 query_llm_model_max_async: 4
 
 # ===== 向量与重排 =====
 embedding_binding: openai
 embedding_base_url: https://api.siliconflow.cn/v1
-embedding_model: Qwen/Qwen3-Embedding-8B
-embedding_dim: 4096
+embedding_model: BAAI/bge-m3
+embedding_dim: 1024
 
 rerank_base_url: https://api.siliconflow.cn/v1
-rerank_model: Qwen/Qwen3-Reranker-8B
+rerank_model: BAAI/bge-reranker-v2-m3
 enable_rerank: true
 
 # ===== 存储架构（MemgraphStorage / Neo4JStorage；NanoVectorDBStorage / QdrantVectorDBStorage）=====
@@ -31,14 +31,17 @@ neo4j_uri: bolt://localhost:7687
 neo4j_username: neo4j
 qdrant_url: http://localhost:16333
 
+# ===== 安全策略 =====
+allow_private_test_urls: true
+
 # ===== PDF / OCR 解析（legacy / docling / mineru）=====
 pdf_parser_engine: legacy
 docling_endpoint: http://localhost:5001
-mineru_endpoint: http://localhost:8001
+mineru_endpoint: http://localhost:8008
 lightrag_parser: "pdf:docling-iteP,*:legacy-R"
 docling_process_options: iteP
 
-# ===== 检索与护栏 =====
+# ===== 检索、上下文预算与护栏 =====
 working_dir: rag_storage
 chunk_size: 1200
 chunk_overlap: 100
@@ -48,10 +51,11 @@ chunk_top_k: 12
 min_rerank_score: 0.3
 include_references: true
 response_type: Single Paragraph
+max_context_chars: 12000
 min_hit_count: 1
 hard_refuse_threshold: 0.3
 hard_refuse_answer: 知识库中未找到足够信息回答此问题。
-enable_query_rewrite: true
+enable_query_rewrite: false
 enable_bm25_supplement: true
 
 # ===== 并发、超时与上传 =====
@@ -59,11 +63,11 @@ llm_timeout: 60
 query_llm_timeout: 120
 stream_first_token_timeout: 60
 stream_heartbeat_interval: 15
-cors_origins:
+cors_origins: ""
 max_question_length: 2000
 max_book_name_length: 200
 max_history_turns: 10
-max_upload_size_mb: 50
+max_upload_size_mb: 100
 rag_pool_size: 5
 global_extract_concurrency: 2
 global_keyword_concurrency: 2

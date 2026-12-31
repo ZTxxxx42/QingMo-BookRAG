@@ -47,7 +47,10 @@ async def query_endpoint(req: QueryRequest) -> QueryResponse:
     finally:
         await gate.release()
     return QueryResponse(
-        answer=result["answer"], mode=req.mode, references=result["references"]
+        answer=result["answer"],
+        mode=req.mode,
+        references=result["references"],
+        meta=result.get("meta"),
     )
 
 
@@ -72,6 +75,7 @@ async def chat_endpoint(req: ChatRequest):
 
         answer = ""
         refs: list = []
+        meta: dict | None = None
         if persist:
             try:
                 await session_store.append_message(
@@ -93,12 +97,20 @@ async def chat_endpoint(req: ChatRequest):
                 ),
                 interval=settings.stream_heartbeat_interval,
             ):
-                if evt.get("type") == "references":
+                evt_type = evt.get("type")
+                if evt_type == "references":
                     refs = evt.get("content", []) or []
-                elif evt.get("type") == "token":
+                elif evt_type == "token":
                     answer += evt.get("content", "")
+                elif evt_type == "refuse":
+                    answer = evt.get("content", "") or ""
+                elif evt_type == "meta":
+                    meta = evt.get("content") if isinstance(evt.get("content"), dict) else None
                 yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            done_evt: dict = {"type": "done"}
+            if meta is not None:
+                done_evt["meta"] = meta
+            yield f"data: {json.dumps(done_evt, ensure_ascii=False)}\n\n"
             if persist and answer:
                 try:
                     await session_store.append_message(

@@ -52,7 +52,7 @@ def ingest(file: str, max_chunks: int | None) -> None:
 @click.option("--question", "-q", required=True, help="问题")
 @click.option(
     "--mode",
-    type=click.Choice(["local", "global", "hybrid", "naive"]),
+    type=click.Choice(["local", "global", "hybrid", "naive", "mix"]),
     default="hybrid",
     help="检索模式",
 )
@@ -112,7 +112,7 @@ def documents() -> None:
 @documents.command(name="list")
 def documents_list() -> None:
     """列出所有已导入文档。"""
-    rows = asyncio.run(list_documents())
+    rows = list_documents()
     if not rows:
         console.print("[yellow]无文档[/yellow]")
         return
@@ -131,20 +131,19 @@ def documents_list() -> None:
 
 
 @documents.command()
-@click.argument("doc_id")
-def delete(doc_id: str) -> None:
-    """删除一整本书。"""
-    res = asyncio.run(delete_document(doc_id))
+@click.argument("book")
+def delete(book: str) -> None:
+    """删除一整本书（按书籍文件名 / workspace）。"""
+    res = asyncio.run(delete_document(book))
     console.print(res)
 
 
 @documents.command()
-@click.argument("doc_id")
 @click.option("--file", "-f", required=True, help="重新导入的书籍路径")
 @click.option("--max-chunks", type=int, default=None)
-def refresh(doc_id: str, file: str, max_chunks: int | None) -> None:
+def refresh(file: str, max_chunks: int | None) -> None:
     """刷新一本书：删旧后重新导入。"""
-    res = asyncio.run(refresh_document(doc_id, file, max_chunks=max_chunks))
+    res = asyncio.run(refresh_document(file, max_chunks=max_chunks))
     console.print(res)
 
 
@@ -155,10 +154,17 @@ def entity() -> None:
 
 @entity.command(name="edit")
 @click.argument("name")
+@click.option("--book", default=None, help="书籍文件名（= workspace）")
 @click.option("--description", "-d", default=None, help="新描述")
 @click.option("--type", "entity_type", default=None, help="新类型")
 @click.option("--rename", default=None, help="重命名实体")
-def entity_edit(name: str, description: str | None, entity_type: str | None, rename: str | None) -> None:
+def entity_edit(
+    name: str,
+    book: str | None,
+    description: str | None,
+    entity_type: str | None,
+    rename: str | None,
+) -> None:
     """编辑实体（自动重算 embedding）。"""
     updated: dict = {}
     if description:
@@ -170,15 +176,16 @@ def entity_edit(name: str, description: str | None, entity_type: str | None, ren
     if not updated:
         console.print("[yellow]未提供修改字段（--description/--type/--rename）[/yellow]")
         return
-    res = asyncio.run(edit_entity(name, updated))
+    res = asyncio.run(edit_entity(name, updated, book=book))
     console.print(res)
 
 
 @entity.command(name="delete")
 @click.argument("name")
-def entity_delete(name: str) -> None:
+@click.option("--book", default=None, help="书籍文件名（= workspace）")
+def entity_delete(name: str, book: str | None) -> None:
     """删除单个实体（含其关系）。"""
-    res = asyncio.run(delete_entity(name))
+    res = asyncio.run(delete_entity(name, book=book))
     console.print(res)
 
 
@@ -190,18 +197,26 @@ def relation() -> None:
 @relation.command(name="delete")
 @click.option("--source", "-s", required=True)
 @click.option("--target", "-t", required=True)
-def relation_delete(source: str, target: str) -> None:
+@click.option("--book", default=None, help="书籍文件名（= workspace）")
+def relation_delete(source: str, target: str, book: str | None) -> None:
     """删除一条关系（保留两端实体）。"""
-    res = asyncio.run(delete_relation(source, target))
+    res = asyncio.run(delete_relation(source, target, book=book))
     console.print(res)
 
 
 @relation.command(name="edit")
 @click.option("--source", "-s", required=True)
 @click.option("--target", "-t", required=True)
+@click.option("--book", default=None, help="书籍文件名（= workspace）")
 @click.option("--description", "-d", default=None)
 @click.option("--weight", type=float, default=None)
-def relation_edit(source: str, target: str, description: str | None, weight: float | None) -> None:
+def relation_edit(
+    source: str,
+    target: str,
+    book: str | None,
+    description: str | None,
+    weight: float | None,
+) -> None:
     """编辑一条关系。"""
     updated: dict = {}
     if description:
@@ -211,7 +226,7 @@ def relation_edit(source: str, target: str, description: str | None, weight: flo
     if not updated:
         console.print("[yellow]未提供修改字段[/yellow]")
         return
-    res = asyncio.run(edit_relation(source, target, updated))
+    res = asyncio.run(edit_relation(source, target, updated, book=book))
     console.print(res)
 
 

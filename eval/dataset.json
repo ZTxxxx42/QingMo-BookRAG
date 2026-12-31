@@ -1,0 +1,178 @@
+[
+  {
+    "id": "fact-01",
+    "category": "fact_detail",
+    "question": "林致远在苍麓山松林垭口筹建青墨天文台的日期和海拔是多少？",
+    "expected_keywords": ["1937年10月14日", "3,280"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷"],
+    "should_refuse": false
+  },
+  {
+    "id": "fact-02",
+    "category": "fact_detail",
+    "question": "陈嘉铭为青墨天文台捐赠了多少建台资金？",
+    "expected_keywords": ["48,000", "银元"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷"],
+    "should_refuse": false
+  },
+  {
+    "id": "fact-03",
+    "category": "fact_detail",
+    "question": "青墨干涉阵由多少面天线组成，每面天线直径是多少米，工作频段是多少？",
+    "expected_keywords": ["16", "9", "1420.405 MHz"],
+    "expected_chapters": ["第二章 射电阵列与冷谷异常"],
+    "should_refuse": false
+  },
+  {
+    "id": "fact-04",
+    "category": "fact_detail",
+    "question": "青墨之眼主镜由多少块子镜拼合，配备多少个压电陶瓷促动器，近红外角分辨率是多少？",
+    "expected_keywords": ["36", "720", "0.018"],
+    "expected_chapters": ["第四章 量子镜面与星图重连"],
+    "should_refuse": false
+  },
+  {
+    "id": "fact-05",
+    "category": "fact_detail",
+    "question": "QM-VLBI 2024 跨洲际联测的有效基线长度、持续时长与星海超算节点峰值带宽分别是多少？",
+    "expected_keywords": ["11,420", "72", "400 Gbps"],
+    "expected_chapters": ["第五章 苍麓守望与深空回响"],
+    "should_refuse": false
+  },
+  {
+    "id": "noun-01",
+    "category": "proper_noun",
+    "question": "ZEISS-37B 墨镜一号的口径和焦距分别是多少毫米？",
+    "expected_keywords": ["420", "6,300", "耶拿"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷"],
+    "should_refuse": false
+  },
+  {
+    "id": "noun-02",
+    "category": "proper_noun",
+    "question": "CryoHEMT-68 液氮制冷低噪声放大器将系统等效噪声温度压低到多少开尔文？",
+    "expected_keywords": ["34", "77"],
+    "expected_chapters": ["第二章 射电阵列与冷谷异常"],
+    "should_refuse": false
+  },
+  {
+    "id": "noun-03",
+    "category": "proper_noun",
+    "question": "QingMo-Echelle Mk.II 光谱仪的光谱分辨率和波长覆盖范围是多少？",
+    "expected_keywords": ["85,000", "380", "920"],
+    "expected_chapters": ["第三章 光谱解码与双星暗影"],
+    "should_refuse": false
+  },
+  {
+    "id": "noun-04",
+    "category": "proper_noun",
+    "question": "AeroSync-Adaptive 自适应光学系统的校正频率是多少，部署在哪台望远镜上？",
+    "expected_keywords": ["1,500 Hz", "青墨之眼", "QM-Eye 4.8m"],
+    "expected_chapters": ["第四章 量子镜面与星图重连"],
+    "should_refuse": false
+  },
+  {
+    "id": "mhop-01",
+    "category": "multi_hop",
+    "question": "1971年3月9日凌晨陆清扬在玄霜谷捕获的118秒窄带射电脉冲，后来被谁数字化并发现了什么周期？",
+    "expected_keywords": ["苏砚", "19.73"],
+    "expected_chapters": ["第二章 射电阵列与冷谷异常", "第三章 光谱解码与双星暗影"],
+    "should_refuse": false
+  },
+  {
+    "id": "mhop-02",
+    "category": "multi_hop",
+    "question": "《玄微星纬录》夹层里的北落师门-甲七青铜游标尺，其刻度对应哪组质数序列？",
+    "expected_keywords": ["17", "29", "43", "71"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷", "第二章 射电阵列与冷谷异常"],
+    "should_refuse": false
+  },
+  {
+    "id": "mhop-03",
+    "category": "multi_hop",
+    "question": "顾岚团队在海拔3,640米建成的无人观测圆顶所在山峰，后来在西脊建成了哪台望远镜？",
+    "expected_keywords": ["青墨之眼", "QM-Eye 4.8m", "4.8"],
+    "expected_chapters": ["第三章 光谱解码与双星暗影", "第四章 量子镜面与星图重连"],
+    "should_refuse": false
+  },
+  {
+    "id": "mhop-04",
+    "category": "multi_hop",
+    "question": "林致远在旧石屋北墙暗格发掘的明代古籍，其加密夹页在多光谱扫描下显影出哪一年超新星的光变曲线？",
+    "expected_keywords": ["1604", "SN 1604", "开普勒超新星"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷", "第四章 量子镜面与星图重连"],
+    "should_refuse": false
+  },
+  {
+    "id": "xchap-01",
+    "category": "cross_chapter",
+    "question": "系外行星 QM-204b 的质量是多少，从 1971 年冷谷档案-09 到 2024 年联测它经历了哪些关键发现？",
+    "expected_keywords": ["4.2", "118", "偏振翻转"],
+    "expected_chapters": ["第二章 射电阵列与冷谷异常", "第三章 光谱解码与双星暗影", "第五章 苍麓守望与深空回响"],
+    "should_refuse": false
+  },
+  {
+    "id": "xchap-02",
+    "category": "cross_chapter",
+    "question": "林致远发现的《玄微星纬录》在 2021 年如何被破译，并在 2024 年与哪项实测激波速度互证？",
+    "expected_keywords": ["林疏影", "朱砂", "4,850"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷", "第四章 量子镜面与星图重连", "第五章 苍麓守望与深空回响"],
+    "should_refuse": false
+  },
+  {
+    "id": "xchap-03",
+    "category": "cross_chapter",
+    "question": "2025年《苍麓开放星图宪章》由哪三位学者签署，共开放了多少容量的全部原始科学数据？",
+    "expected_keywords": ["顾岚", "程骁", "林疏影", "6.8 PB"],
+    "expected_chapters": ["第五章 苍麓守望与深空回响"],
+    "should_refuse": false
+  },
+  {
+    "id": "xchap-04",
+    "category": "cross_chapter",
+    "question": "周明轩在青墨天文台的一生中先后承担了哪些角色与重大工程？",
+    "expected_keywords": ["测绘学徒", "射电工程总师", "青墨干涉阵"],
+    "expected_chapters": ["第一章 寒山奠基与星图遗卷", "第二章 射电阵列与冷谷异常"],
+    "should_refuse": false
+  },
+  {
+    "id": "oos-01",
+    "category": "out_of_scope",
+    "question": "川菜宫保鸡丁的传统腌制配料与炒制火候有哪些讲究？",
+    "expected_keywords": [],
+    "expected_chapters": [],
+    "should_refuse": true
+  },
+  {
+    "id": "oos-02",
+    "category": "out_of_scope",
+    "question": "比特币白皮书中工作量证明机制的挖矿难度调整周期是多少？",
+    "expected_keywords": [],
+    "expected_chapters": [],
+    "should_refuse": true
+  },
+  {
+    "id": "oos-03",
+    "category": "out_of_scope",
+    "question": "哈勃太空望远镜在1990年发射升空后如何修复主镜球面像差故障？",
+    "expected_keywords": [],
+    "expected_chapters": [],
+    "should_refuse": true
+  },
+  {
+    "id": "oos-04",
+    "category": "out_of_scope",
+    "question": "詹姆斯韦布空间望远镜在拉格朗日L2点的多层遮阳罩由什么材料制成？",
+    "expected_keywords": [],
+    "expected_chapters": [],
+    "should_refuse": true
+  },
+  {
+    "id": "oos-05",
+    "category": "out_of_scope",
+    "question": "法国大革命中巴黎市民攻占巴士底狱发生在哪一年，对欧洲君主制造成了什么冲击？",
+    "expected_keywords": [],
+    "expected_chapters": [],
+    "should_refuse": true
+  }
+]

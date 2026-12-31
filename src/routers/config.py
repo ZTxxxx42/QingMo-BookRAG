@@ -5,7 +5,8 @@ import time
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
@@ -15,9 +16,14 @@ from config import (
     save_secret_updates,
     settings,
 )
-from src.runtime import safe_detail
+from src.observability import get_recent_traces
+from src.runtime import reload_runtime_state, safe_detail
+from src.security import require_admin, validate_outbound_url
 
 router = APIRouter()
+
+_HTTP_SCHEMES = ("http", "https")
+_BOLT_SCHEMES = ("bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+s", "neo4j+ssc")
 
 
 class TestConnectionRequest(BaseModel):
@@ -34,82 +40,82 @@ class TestConnectionRequest(BaseModel):
 MODEL_PRESETS = {
     "extract_llm": [
         {
-            "id": "deepseek-flash",
-            "name": "DeepSeek-V4.1-Flash（推荐 · 极速高性价比）",
+            "id": "deepseek-chat",
+            "name": "DeepSeek-V3（deepseek-chat · 推荐高性价比）",
             "badge": "推荐",
-            "desc": "DeepSeek 最新一代主力快模（原生多模态），长书实体关系抽取速度与成本最优解。",
+            "desc": "DeepSeek 官方主力通用模型，长书实体关系抽取速度与成本最优解。",
             "base_url": "https://api.deepseek.com/v1",
-            "model": "deepseek-flash",
+            "model": "deepseek-chat",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "deepseek-v4-pro",
-            "name": "DeepSeek-V4-Pro（高精复杂推理）",
+            "id": "deepseek-reasoner",
+            "name": "DeepSeek-R1（deepseek-reasoner · 深度推理）",
             "badge": "高精",
-            "desc": "1M 上下文旗舰推理模型，适合哲学、学术专著等高复杂度图谱抽取。",
+            "desc": "DeepSeek 推理模型，适合哲学、学术专著等高复杂度图谱抽取。",
             "base_url": "https://api.deepseek.com/v1",
-            "model": "deepseek-v4-pro",
+            "model": "deepseek-reasoner",
             "max_async": 2,
             "requires_key": True,
         },
         {
-            "id": "qwen3.6-flash",
-            "name": "通义千问 Qwen3.6-Flash（阿里云 · 1M 低成本）",
+            "id": "qwen-turbo",
+            "name": "通义千问 Qwen-Turbo（阿里云 · 低成本）",
             "badge": "低成本",
-            "desc": "阿里云百炼新一代默认快模，1M 上下文与结构化输出稳定。",
+            "desc": "阿里云百炼高速低价档，结构化抽取与大批量建库成本极低。",
             "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen3.6-flash",
+            "model": "qwen-turbo",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "qwen3.6-plus",
-            "name": "通义千问 Qwen3.6-Plus（阿里云 · 均衡主力）",
+            "id": "qwen-plus",
+            "name": "通义千问 Qwen-Plus（阿里云 · 中文均衡）",
             "badge": "中文均衡",
-            "desc": "阿里云百炼主力均衡档，长篇中文书籍实体与关系质量出色。",
+            "desc": "阿里云百炼主力均衡档，长篇中文书籍实体与关系抽取质量出色。",
             "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen3.6-plus",
+            "model": "qwen-plus",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "glm-5.1",
-            "name": "智谱 GLM-5.1（中文旗舰）",
+            "id": "glm-4-plus",
+            "name": "智谱 GLM-4-Plus（中文主力）",
             "badge": "旗舰",
-            "desc": "智谱最新 GLM-5 系列旗舰，200K 上下文，中文典籍与复杂人物关系理解强。",
+            "desc": "智谱高精主力模型，中文典籍与复杂人物关系理解能力强。",
             "base_url": "https://open.bigmodel.cn/api/paas/v4",
-            "model": "glm-5.1",
+            "model": "glm-4-plus",
             "max_async": 2,
             "requires_key": True,
         },
         {
-            "id": "glm-4.7-flash",
-            "name": "智谱 GLM-4.7-Flash（免费 200K 档）",
+            "id": "glm-4-flash",
+            "name": "智谱 GLM-4-Flash（免费档）",
             "badge": "免费",
-            "desc": "智谱官方免费通用快模，200K 上下文，零费用尝鲜或轻度建库。",
+            "desc": "智谱官方免费通用快模，零费用尝鲜或轻度建库。",
             "base_url": "https://open.bigmodel.cn/api/paas/v4",
-            "model": "glm-4.7-flash",
+            "model": "glm-4-flash",
             "max_async": 2,
             "requires_key": True,
         },
         {
-            "id": "gemini-3.8-flash",
-            "name": "Google Gemini 3.8 Flash（多语种 / 英文书优选）",
+            "id": "gemini-2.5-flash",
+            "name": "Google Gemini 2.5 Flash（多语种 / 英文书优选）",
             "badge": "多语种",
             "desc": "通过 Gemini OpenAI 兼容接口调用，超长上下文与英文原版书抽取极佳。",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-            "model": "gemini-3.8-flash",
+            "model": "gemini-2.5-flash",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "gpt-5.4-mini",
-            "name": "OpenAI GPT-5.4 mini（400K 高速抽取）",
+            "id": "gpt-4o-mini",
+            "name": "OpenAI GPT-4o mini（高速抽取）",
             "badge": "英文强",
-            "desc": "OpenAI 现役高性价比快模，400K 上下文，结构化 JSON 遵从度高。",
+            "desc": "OpenAI 高性价比主力快模，结构化 JSON 遵从度高。",
             "base_url": "https://api.openai.com/v1",
-            "model": "gpt-5.4-mini",
+            "model": "gpt-4o-mini",
             "max_async": 4,
             "requires_key": True,
         },
@@ -123,65 +129,75 @@ MODEL_PRESETS = {
             "max_async": 1,
             "requires_key": False,
         },
+        {
+            "id": "local-ollama-qwen25",
+            "name": "本地 Ollama · Qwen2.5-7B-Instruct（离线轻量）",
+            "badge": "轻量",
+            "desc": "经典稳定中文指令模型，8GB 显存友好。",
+            "base_url": "http://localhost:21434/v1",
+            "model": "qwen2.5:7b-instruct",
+            "max_async": 1,
+            "requires_key": False,
+        },
     ],
     "query_llm": [
         {
-            "id": "deepseek-flash-query",
-            "name": "DeepSeek-V4.1-Flash（云端 · 推荐免显卡）",
+            "id": "deepseek-chat-query",
+            "name": "DeepSeek-V3（deepseek-chat · 云端推荐）",
             "badge": "推荐",
             "desc": "无需本地显卡与 Ollama 容器，直接享受高并发极速流式问答。",
             "base_url": "https://api.deepseek.com/v1",
-            "model": "deepseek-flash",
+            "model": "deepseek-chat",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "deepseek-v4-pro-query",
-            "name": "DeepSeek-V4-Pro（云端 · 深度思辨）",
+            "id": "deepseek-reasoner-query",
+            "name": "DeepSeek-R1（deepseek-reasoner · 深度思辨）",
             "badge": "深度",
             "desc": "适合跨章节综合分析、主题比较与深度书评撰写。",
             "base_url": "https://api.deepseek.com/v1",
-            "model": "deepseek-v4-pro",
+            "model": "deepseek-reasoner",
             "max_async": 2,
             "requires_key": True,
         },
         {
-            "id": "qwen3.6-plus-query",
-            "name": "通义千问 Qwen3.6-Plus（云端 · 中文流畅）",
+            "id": "qwen-plus-query",
+            "name": "通义千问 Qwen-Plus（云端 · 中文流畅）",
             "badge": "中文流畅",
             "desc": "中文总结与原文引用归因表达自然。",
             "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen3.6-plus",
+            "model": "qwen-plus",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "glm-5.1-query",
-            "name": "智谱 GLM-5.1（云端旗舰）",
+            "id": "glm-4-plus-query",
+            "name": "智谱 GLM-4-Plus（云端主力）",
             "badge": "旗舰",
             "desc": "中文语境与长程逻辑归纳能力出色。",
             "base_url": "https://open.bigmodel.cn/api/paas/v4",
-            "model": "glm-5.1",
+            "model": "glm-4-plus",
             "max_async": 2,
             "requires_key": True,
         },
         {
-            "id": "gemini-3.8-flash-query",
-            "name": "Google Gemini 3.8 Flash（云端）",
+            "id": "gemini-2.5-flash-query",
+            "name": "Google Gemini 2.5 Flash（云端）",
             "badge": "多语种",
             "desc": "高速流式响应，中英双语问答与跨语言总结表现优异。",
             "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-            "model": "gemini-3.8-flash",
+            "model": "gemini-2.5-flash",
             "max_async": 4,
             "requires_key": True,
         },
         {
-            "id": "gpt-5.4-mini-query",
-            "name": "OpenAI GPT-5.4 mini（云端）",
+            "id": "gpt-4o-mini-query",
+            "name": "OpenAI GPT-4o mini（云端）",
             "badge": "英文强",
             "desc": "低延迟高质量英文/双语问答。",
             "base_url": "https://api.openai.com/v1",
-            "model": "gpt-5.4-mini",
+            "model": "gpt-4o-mini",
             "max_async": 4,
             "requires_key": True,
         },
@@ -196,12 +212,22 @@ MODEL_PRESETS = {
             "requires_key": False,
         },
         {
+            "id": "ollama-qwen25",
+            "name": "本地 Ollama · Qwen2.5-7B-Instruct（离线稳定）",
+            "badge": "稳定",
+            "desc": "中文遵循度高，无推理冗余输出，适合 RAG 证据归纳。",
+            "base_url": "http://localhost:21434/v1",
+            "model": "qwen2.5:7b-instruct",
+            "max_async": 1,
+            "requires_key": False,
+        },
+        {
             "id": "llama-server",
             "name": "本地 llama.cpp（低显存优化 · 免 Key）",
             "badge": "低显存",
             "desc": "比 Ollama 更省显存与更快首字延迟。",
             "base_url": "http://localhost:8080/v1",
-            "model": "qwen3-8b",
+            "model": "qwen2.5-7b-instruct",
             "max_async": 2,
             "requires_key": False,
         },
@@ -211,7 +237,7 @@ MODEL_PRESETS = {
             "badge": "高并发",
             "desc": "支持 Prefix Caching 与连续批处理，多人并发吞吐最佳。",
             "base_url": "http://localhost:8000/v1",
-            "model": "Qwen/Qwen3-8B",
+            "model": "Qwen/Qwen2.5-7B-Instruct",
             "max_async": 8,
             "requires_key": False,
         },
@@ -369,31 +395,51 @@ async def config_presets_endpoint() -> dict:
     return MODEL_PRESETS
 
 
-@router.put("/config")
+@router.get("/metrics/recent", dependencies=[Depends(require_admin)])
+async def recent_metrics_endpoint(limit: int = 50) -> dict:
+    """返回最近查询的可观测性轨迹（受管理员鉴权保护）。"""
+    traces = get_recent_traces(limit=limit)
+    return {"traces": traces, "count": len(traces)}
+
+
+@router.put("/config", dependencies=[Depends(require_admin)])
 async def update_config_endpoint(updates: dict) -> dict:
-    """更新非敏感配置字段并写回 config.yaml。"""
+    """更新非敏感配置字段并写回 config.yaml，自动触发运行时热重载。"""
     if not isinstance(updates, dict) or not updates:
         raise HTTPException(status_code=422, detail="请求体需为非空 JSON 对象")
     try:
-        return save_config_updates(updates)
+        res = save_config_updates(updates)
+        if res.get("saved"):
+            await reload_runtime_state()
+        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=safe_detail("配置保存失败", e))
 
 
-@router.put("/config/secrets")
+@router.put("/config/secrets", dependencies=[Depends(require_admin)])
 async def update_secrets_endpoint(secrets: dict) -> dict:
-    """将 API Key / 密码安全写回本地 .env 文件（绝不写入 config.yaml）。"""
+    """将 API Key / 密码安全写回本地 .env 文件（绝不写入 config.yaml），自动热重载。"""
     if not isinstance(secrets, dict) or not secrets:
         raise HTTPException(status_code=422, detail="请求体需为非空 JSON 对象")
     try:
-        return save_secret_updates(secrets)
+        res = save_secret_updates(secrets)
+        if res.get("saved"):
+            await reload_runtime_state()
+        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=safe_detail("密钥保存失败", e))
 
 
-@router.post("/config/test-connection")
-async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
-    """实时测试 LLM / Embedding / Rerank / 图数据库 / 向量库 / OCR 端点连通性。"""
+def _ssrf_error_response(exc: ValueError) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={"ok": False, "latency_ms": 0, "detail": f"URL 安全校验未通过：{exc}"},
+    )
+
+
+@router.post("/config/test-connection", dependencies=[Depends(require_admin)])
+async def test_connection_endpoint(req: TestConnectionRequest):
+    """实时测试 LLM / Embedding / Rerank / 图数据库 / 向量库 / OCR 端点连通性（带 SSRF 防护）。"""
     t0 = time.perf_counter()
     try:
         if req.target in ("extract_llm", "query_llm"):
@@ -401,12 +447,18 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
             key = req.api_key or (settings.llm_api_key if is_extract else settings.query_llm_api_key)
             base_url = req.base_url or (settings.llm_base_url if is_extract else settings.query_llm_base_url)
             model = req.model or (settings.llm_model if is_extract else settings.query_llm_model)
-            client = AsyncOpenAI(api_key=key or "ollama", base_url=base_url, timeout=15.0)
-            resp = await client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "Reply OK only."}],
-                max_tokens=12,
-            )
+            try:
+                validated_url = validate_outbound_url(
+                    base_url or "https://api.openai.com/v1", _HTTP_SCHEMES
+                )
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
+            async with AsyncOpenAI(api_key=key or "ollama", base_url=validated_url, timeout=15.0) as client:
+                resp = await client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": "Reply OK only."}],
+                    max_tokens=12,
+                )
             reply = (resp.choices[0].message.content or "").strip()
             return {
                 "ok": True,
@@ -418,8 +470,14 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
             key = req.api_key or settings.embedding_api_key
             base_url = req.base_url or settings.embedding_base_url
             model = req.model or settings.embedding_model
-            client = AsyncOpenAI(api_key=key or "ollama", base_url=base_url, timeout=15.0)
-            resp = await client.embeddings.create(model=model, input=["hello"])
+            try:
+                validated_url = validate_outbound_url(
+                    base_url or "https://api.openai.com/v1", _HTTP_SCHEMES
+                )
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
+            async with AsyncOpenAI(api_key=key or "ollama", base_url=validated_url, timeout=15.0) as client:
+                resp = await client.embeddings.create(model=model, input=["hello"])
             dim = len(resp.data[0].embedding) if resp.data else 0
             return {
                 "ok": True,
@@ -433,6 +491,10 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
             model = req.model or settings.rerank_model
             if not base_url:
                 return {"ok": False, "latency_ms": 0, "detail": "未填写 Rerank Base URL"}
+            try:
+                base_url = validate_outbound_url(base_url, _HTTP_SCHEMES).rstrip("/")
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
             async with httpx.AsyncClient(timeout=15.0) as hc:
                 r = await hc.post(
                     f"{base_url}/rerank",
@@ -450,6 +512,10 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
             from neo4j import AsyncGraphDatabase
 
             uri = req.uri or settings.neo4j_uri
+            try:
+                uri = validate_outbound_url(uri, _BOLT_SCHEMES)
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
             user = req.username if req.username is not None else settings.neo4j_username
             pwd = req.password or settings.neo4j_password
             driver = AsyncGraphDatabase.driver(uri, auth=(user, pwd) if user else None)
@@ -472,9 +538,15 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
                     "latency_ms": 1,
                     "detail": "本地 NanoVectorDB 零容器模式无需外部服务，直接可用",
                 }
-            url = (req.base_url or settings.qdrant_url).rstrip("/")
+            url = (req.base_url or req.uri or settings.qdrant_url).rstrip("/")
+            try:
+                url = validate_outbound_url(url, _HTTP_SCHEMES).rstrip("/")
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
+            qdrant_key = req.api_key or settings.qdrant_api_key
+            headers = {"api-key": qdrant_key} if qdrant_key else {}
             async with httpx.AsyncClient(timeout=10.0) as hc:
-                r = await hc.get(f"{url}/collections")
+                r = await hc.get(f"{url}/collections", headers=headers)
                 r.raise_for_status()
             return {
                 "ok": True,
@@ -493,6 +565,10 @@ async def test_connection_endpoint(req: TestConnectionRequest) -> dict:
             endpoint = (req.base_url or (settings.mineru_endpoint if eng == "mineru" else settings.docling_endpoint) or "").rstrip("/")
             if not endpoint:
                 return {"ok": False, "latency_ms": 0, "detail": f"未配置 {eng} 服务地址"}
+            try:
+                endpoint = validate_outbound_url(endpoint, _HTTP_SCHEMES).rstrip("/")
+            except ValueError as ve:
+                return _ssrf_error_response(ve)
             async with httpx.AsyncClient(timeout=10.0) as hc:
                 r = await hc.get(f"{endpoint}/health")
                 if r.status_code >= 400:

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from config import settings
 
-QueryMode = Literal["local", "global", "hybrid", "naive"]
+QueryMode = Literal["local", "global", "hybrid", "mix", "naive"]
 
 # book 文件名白名单：防路径穿越 / Cypher 注入（允许字母数字 _ - . 及中文）
 _BOOK_NAME_RE = re.compile(r"^[A-Za-z0-9_\-\.一-龥]+$")
@@ -42,6 +42,7 @@ class QueryResponse(BaseModel):
     answer: str
     mode: QueryMode
     references: list = Field(default_factory=list, description="引用出处 [{reference_id, file_path}]")
+    meta: dict | None = Field(default=None, description="查询可观测性元数据（耗时、召回与重排统计等）")
 
 
 class ChatMessage(BaseModel):

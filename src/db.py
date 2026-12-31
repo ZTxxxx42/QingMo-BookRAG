@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -18,6 +19,9 @@ from typing import Iterator
 from config import settings
 
 DB_FILENAME = "app_state.db"
+
+_initialized_dbs: set[Path] = set()
+_init_lock = threading.Lock()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -65,27 +69,43 @@ def db_path() -> Path:
     return settings.session_dir / DB_FILENAME
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path()), timeout=10.0)
+def _connect_with_path() -> tuple[Path, sqlite3.Connection, bool]:
+    path = db_path()
+    resolved = path.resolve()
+    existed = resolved.exists() and resolved.stat().st_size > 0
+    conn = sqlite3.connect(str(resolved), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
+    return resolved, conn, existed
+
+
+def _connect() -> sqlite3.Connection:
+    return _connect_with_path()[1]
 
 
 def init_db() -> None:
-    """初始化表结构（幂等）。"""
-    with _connect() as conn:
-        conn.executescript(_SCHEMA_SQL)
+    """初始化表结构（幂等，显式调用时始终确保当前 db_path 建表）。"""
+    resolved, conn, _ = _connect_with_path()
+    try:
+        with _init_lock:
+            conn.executescript(_SCHEMA_SQL)
+            _initialized_dbs.add(resolved)
+    finally:
+        conn.close()
 
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    """确保表结构存在并返回事务连接上下文。"""
-    conn = _connect()
+    """确保表结构存在（每个唯一数据库路径仅执行一次 DDL）并返回事务连接上下文。"""
+    resolved, conn, existed = _connect_with_path()
     try:
-        conn.executescript(_SCHEMA_SQL)
+        if not existed or resolved not in _initialized_dbs:
+            with _init_lock:
+                if not existed or resolved not in _initialized_dbs:
+                    conn.executescript(_SCHEMA_SQL)
+                    _initialized_dbs.add(resolved)
         yield conn
         conn.commit()
     except Exception:

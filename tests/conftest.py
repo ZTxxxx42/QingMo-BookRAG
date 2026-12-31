@@ -13,14 +13,17 @@ from pathlib import Path
 import pytest
 
 from config import settings
-from src import session_store, task_store
+from src import runtime, session_store, task_store
 
 
 @pytest.fixture(autouse=True)
-def _fresh_lock() -> None:
-    """每个测试重置异步存储锁，避免跨事件循环绑定报错。"""
+def _fresh_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每个测试重置异步存储锁与并发闸，并默认清空 admin_api_token 以免受本机 .env 干扰。"""
     session_store._lock = asyncio.Lock()
     task_store._task_lock = asyncio.Lock()
+    runtime._query_gate = None
+    runtime._ingest_gate = None
+    monkeypatch.setattr(settings, "admin_api_token", "")
 
 
 @pytest.fixture

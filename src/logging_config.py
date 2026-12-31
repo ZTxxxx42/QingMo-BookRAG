@@ -10,7 +10,7 @@ import logging
 import logging.config
 from pathlib import Path
 
-_LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+_LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(request_id)s] %(name)s: %(message)s"
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -22,6 +22,11 @@ def build_log_config(level: str = "INFO", log_file: Path | str = "logs/app.log")
     return {
         "version": 1,
         "disable_existing_loggers": False,
+        "filters": {
+            "request_id": {
+                "()": "src.observability.RequestIdFilter",
+            },
+        },
         "formatters": {
             "default": {"format": _LOG_FORMAT, "datefmt": _DATE_FORMAT},
         },
@@ -29,12 +34,14 @@ def build_log_config(level: str = "INFO", log_file: Path | str = "logs/app.log")
             "console": {
                 "class": "logging.StreamHandler",
                 "formatter": "default",
+                "filters": ["request_id"],
                 "level": level,
                 "stream": "ext://sys.stderr",
             },
             "file": {
                 "class": "logging.handlers.RotatingFileHandler",
                 "formatter": "default",
+                "filters": ["request_id"],
                 "level": level,
                 "filename": str(log_file),
                 "maxBytes": 10 * 1024 * 1024,  # 10 MB

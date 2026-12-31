@@ -159,6 +159,45 @@ async def submit_ingest_task(
     return {"task_id": task_id, "status": "running"}
 
 
+async def reload_runtime_state() -> None:
+    """配置/密钥热更新后，清理所有运行时缓存客户端与连接池，使新配置立即生效。"""
+    try:
+        settings.ensure_dirs()
+    except Exception as e:
+        logger.warning("reload_runtime_state: ensure_dirs 失败: %r", e)
+
+    try:
+        from src.query import reset_llm_caches
+
+        reset_llm_caches()
+    except Exception as e:
+        logger.warning("reload_runtime_state: reset_llm_caches 失败: %r", e)
+
+    try:
+        from src.remote_models import reset_remote_clients
+
+        await reset_remote_clients()
+    except Exception as e:
+        logger.warning("reload_runtime_state: reset_remote_clients 失败: %r", e)
+
+    try:
+        from src.rag_pool import get_pool
+
+        pool = await get_pool()
+        await pool.invalidate_all()
+    except Exception as e:
+        logger.warning("reload_runtime_state: RagPool.invalidate_all 失败: %r", e)
+
+    try:
+        from src.neo4j_client import close_async_driver
+
+        await close_async_driver()
+    except Exception as e:
+        logger.warning("reload_runtime_state: close_async_driver 失败: %r", e)
+
+    logger.info("运行时状态已热重载（LLM 缓存、远程客户端、RagPool、图数据库驱动已重置）")
+
+
 async def task_cleanup_loop() -> None:
     """定期清理 SQLite 中超过 TTL 的已完成/失败任务。"""
     while True:

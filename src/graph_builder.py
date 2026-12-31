@@ -9,13 +9,14 @@ LLM 按角色分流（LightRAG role_llm_configs）：
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, AsyncIterator
 
 from openai import AsyncOpenAI
 
-from config import settings
-from src.loader import load_book, split_into_chunks
+from config import settings, sync_process_env_from_settings
+from src.loader import load_book_sections, split_sections_into_chunks
 
 logger = logging.getLogger("book_kg.graph_builder")
 
@@ -182,83 +183,17 @@ def _make_qwen_func():
     )
 
 
-# 答复语言标签映射（settings.language → 模板指令中的语言名）
-_RESPONSE_LANG_LABELS = {
-    "chinese": "简体中文",
-    "english": "English",
-    "japanese": "日本語",
-    "french": "Français",
-    "german": "Deutsch",
-}
-
-
-def _enforce_response_language() -> None:
-    """覆盖 LightRAG ``rag_response`` 模板的"跟随问题语言"指令，强制用 ``settings.language`` 回答。
-
-    LightRAG 默认模板写 "The response MUST be in the same language as the user query."
-    —— 英文书 + 英文提问 → Qwen 用英文答复，但因模型中英双语常混杂中文，造成中英混杂。
-    改为强制目标语言（默认简体中文），与问题/上下文语言无关。
-
-    两处加固（小模型遵从性弱，单点指令常被忽略）：
-    1. 替换原"跟随问题语言"行为目标语言的强指令；
-    2. 模板末尾追加一条强制提醒（recency bias：模型对结尾指令更敏感）。
-    幂等：已替换则跳过。
-    """
-    from lightrag.prompt import PROMPTS
-
-    lang_key = settings.language.lower()
-    label = _RESPONSE_LANG_LABELS.get(lang_key, settings.language)
-    directives = {
-        "chinese": "必须全部使用简体中文回复，无论用户问题或上下文是何种语言；严禁中英混杂（专有名词可保留原文）。",
-        "english": "You MUST respond entirely in English, regardless of the language of the user query or context; do not mix languages.",
-    }
-    directive = directives.get(
-        lang_key, f"The response MUST be written in {label}; do not mix languages."
-    )
-
-    p = PROMPTS.get("rag_response", "")
-    old = "The response MUST be in the same language as the user query."
-    new = f"The response MUST be written in {label}. {directive}"
-    if old in p:
-        p = p.replace(old, new)
-    # 末尾强制提醒
-    marker = "【强制输出语言】"
-    if marker not in p:
-        p = p + f"\n\n{marker}{directive}"
-    PROMPTS["rag_response"] = p
-    logger.info("rag_response 语言指令已覆盖为: %s", label)
-
-
 def _build_rag(workspace: str = ""):
-    """构造已配置 Qdrant + Neo4j + SiliconFlow embed/rerank + 双 LLM 的 LightRAG 实例。
+    """构造已配置图谱 + 向量 + SiliconFlow embed/rerank + 双 LLM 的 LightRAG 实例。
 
     ``workspace`` 给定时，该实例的所有存储（图/向量/KV）都隔离在该 workspace：
-    Neo4j 节点 label = workspace、Qdrant payload workspace_id = workspace、
+    Memgraph/Neo4j 节点 label = workspace、向量库命名空间 = workspace、
     KV 落 working_dir/<workspace>/。每本书用各自 basename 作 workspace → 独立图谱。
     """
-    import os
-
     from lightrag.llm_roles import RoleLLMConfig
 
-    _enforce_response_language()
-
-    # LightRAG 后端从环境变量读取连接信息（Memgraph 与 Neo4j 均兼容 Bolt）
-    os.environ.setdefault("NEO4J_URI", settings.neo4j_uri)
-    os.environ.setdefault("NEO4J_USERNAME", settings.neo4j_username)
-    os.environ.setdefault("NEO4J_PASSWORD", settings.neo4j_password)
-    os.environ.setdefault("MEMGRAPH_URI", settings.neo4j_uri)
-    os.environ.setdefault("MEMGRAPH_USERNAME", settings.neo4j_username)
-    os.environ.setdefault("MEMGRAPH_PASSWORD", settings.neo4j_password)
-    if settings.vector_storage == "QdrantVectorDBStorage":
-        os.environ.setdefault("QDRANT_URL", settings.qdrant_url)
-        if settings.qdrant_api_key:
-            os.environ.setdefault("QDRANT_API_KEY", settings.qdrant_api_key)
-    # 智能解析路由（FileProcessingPipeline）
-    os.environ.setdefault("LIGHTRAG_PARSER", settings.lightrag_parser)
-    if settings.docling_endpoint:
-        os.environ.setdefault("DOCLING_ENDPOINT", settings.docling_endpoint)
-    if settings.mineru_endpoint:
-        os.environ.setdefault("MINERU_ENDPOINT", settings.mineru_endpoint)
+    # 每次构建前从当前 settings 强制同步环境变量，确保配置热更新立即生效
+    sync_process_env_from_settings()
 
     from lightrag import LightRAG
 
@@ -345,21 +280,28 @@ async def ingest_book(
                 process_options=settings.docling_process_options,
             )
             await rag.apipeline_process_enqueue_documents()
+            # OCR 管线完成后立即从 LightRAG KV 构建本地 FTS5 BM25 索引
+            try:
+                from src.bm25_index import ensure_index_from_kv
+
+                await asyncio.to_thread(ensure_index_from_kv, fname)
+            except Exception as e:
+                logger.warning("OCR 管线后构建 BM25 索引失败（不影响主图谱）: %r", e)
         else:
-            # 非 PDF → 既有路径：本地抽取 + 字符切块
-            text = load_book(file_path)
-            chunks = split_into_chunks(text)
+            # 非 OCR 路径：放入线程池做结构化抽取与边界感知分块，避免阻塞事件循环
+            sections = await asyncio.to_thread(load_book_sections, file_path)
+            section_chunks = await asyncio.to_thread(split_sections_into_chunks, sections)
             if max_chunks:
-                chunks = chunks[:max_chunks]
-            full_text = "\n\n".join(chunks)
-            total_chars = len(text)
-            chunks_count = len(chunks)
+                section_chunks = section_chunks[:max_chunks]
+            full_text = "\n\n".join(c["content"] for c in section_chunks)
+            total_chars = sum(len(s.get("text", "")) for s in sections)
+            chunks_count = len(section_chunks)
             await rag.ainsert(full_text, file_paths=[fname])
-            # SAG 启发：同步构建零 LLM 成本的毫秒级本地 FTS5 BM25 索引
+            # SAG 启发：同步构建零 LLM 成本的毫秒级本地 FTS5 BM25 索引（含章节/页码元数据）
             try:
                 from src.bm25_index import index_book_chunks
 
-                index_book_chunks(fname, chunks)
+                await asyncio.to_thread(index_book_chunks, fname, section_chunks)
             except Exception as e:
                 logger.warning("BM25 索引构建失败（不影响主图谱）: %r", e)
     finally:
@@ -378,9 +320,9 @@ async def ingest_book(
 
     return {
         "file": str(file_path),
-        "total_chars": total_chars,        # PDF 路由到 Docling 时此值为 0（文本由服务端解析）
-        "chunks": chunks_count,           # PDF 路径同上；非 PDF 路径为切块数
+        "total_chars": total_chars,        # PDF 路由到 Docling/MinerU 时此值为 0（文本由服务端解析）
+        "chunks": chunks_count,           # PDF OCR 路径同上；本地路径为切块数
         "workspace": fname,
         "working_dir": str(settings.working_dir),
-        "parser": "docling" if is_pdf else "legacy",
+        "parser": pdf_engine if is_pdf else "legacy",
     }

@@ -1,9 +1,7 @@
 """图谱可视化、统计与只读 Cypher 路由（全异步 Neo4j 驱动 + 强制 READ 事务）。"""
 from __future__ import annotations
 
-import re
-
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from src.graph_view import get_subgraph, get_top_entities
 from src.query import cypher_query_async, graph_stats_async
@@ -15,22 +13,9 @@ from src.schemas import (
     TopEntitiesRequest,
     validate_book,
 )
+from src.security import assert_read_only_cypher, require_admin
 
 router = APIRouter()
-
-# 防御纵深：在进入 Neo4j READ 事务前先快速拦截显式写关键字
-_CYPHER_WRITE_RE = re.compile(
-    r"\b(DELETE|DETACH|CREATE|MERGE|SET|REMOVE|DROP|LOAD\s+CSV|FOREACH)\b",
-    re.IGNORECASE,
-)
-
-
-def _assert_read_only_cypher(cypher: str) -> None:
-    stripped = cypher.strip()
-    if not stripped.lower().startswith(("match", "return", "with", "call", "unwind", "optional")):
-        raise HTTPException(status_code=400, detail="仅允许只读查询（MATCH/RETURN/WITH/CALL/UNWIND）")
-    if _CYPHER_WRITE_RE.search(stripped):
-        raise HTTPException(status_code=400, detail="禁止包含写操作关键字（DELETE/SET/CREATE/MERGE/REMOVE/DROP）")
 
 
 @router.get("/stats", response_model=StatsResponse)
@@ -71,10 +56,10 @@ async def graph_top_endpoint(req: TopEntitiesRequest) -> dict:
         raise HTTPException(status_code=500, detail=safe_detail("查询失败", e))
 
 
-@router.post("/cypher")
+@router.post("/cypher", dependencies=[Depends(require_admin)])
 async def cypher_endpoint(req: CypherRequest) -> dict:
-    """直接执行 Cypher 查询（双重防护：关键字预检 + Neo4j 驱动层强制 READ 事务）。"""
-    _assert_read_only_cypher(req.cypher)
+    """直接执行 Cypher 查询（三重防护：管理员鉴权 + 严格只读预检 + 驱动层强制 READ 事务）。"""
+    assert_read_only_cypher(req.cypher)
     try:
         rows = await cypher_query_async(req.cypher)
     except Exception as e:

@@ -475,9 +475,76 @@ select.mini-select,
   font-size: 12.5px;
   color: var(--ink-secondary);
 }
-.refs-box summary { cursor: pointer; font-weight: 500; color: var(--accent); }
-.refs-box ul { margin: 8px 0 0; padding-left: 18px; }
-.refs-box li { margin-bottom: 4px; }
+.refs-box summary { cursor: pointer; font-weight: 500; color: var(--accent); user-select: none; }
+.refs-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ref-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+}
+.ref-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ref-idx {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.ref-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+.ref-pill.graph { background: var(--accent-soft); color: var(--accent); }
+.ref-pill.bm25 { background: var(--ok-soft); color: var(--ok); }
+.ref-pill.bm25-hop2 { background: var(--warn-soft); color: var(--warn); }
+.ref-loc {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+.ref-score {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.ref-snippet {
+  margin-top: 6px;
+  padding-left: 9px;
+  border-left: 2px solid var(--border-strong);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding: 0 6px;
+  line-height: 1.4;
+}
+.msg-meta.refused { color: var(--warn); }
 
 /* 输入栏 */
 .composer-wrap {
@@ -607,10 +674,30 @@ select.mini-select,
   display: none;
 }
 .graph-inspector.open { display: block; }
+.insp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .graph-inspector h3 {
   font-family: var(--font-serif);
   font-size: 17px;
-  margin: 0 0 8px;
+  margin: 0;
+  word-break: break-word;
+}
+.entity-type-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
 }
 .graph-inspector p { font-size: 13.5px; line-height: 1.65; color: var(--ink-secondary); margin: 0 0 14px; }
 .cypher-drawer {
@@ -652,7 +739,7 @@ select.mini-select,
   max-width: 800px;
   margin: 0 auto;
 }
-.settings-header { margin-bottom: 24px; }
+.settings-header { margin-bottom: 20px; }
 .settings-header h1 {
   font-family: var(--font-serif);
   font-size: 26px;
@@ -661,6 +748,38 @@ select.mini-select,
   margin: 0 0 8px;
 }
 .settings-header p { margin: 0; color: var(--ink-secondary); font-size: 13.5px; line-height: 1.7; }
+
+.admin-auth-bar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 24px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.admin-auth-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.admin-auth-head strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.admin-auth-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: 3px;
+  line-height: 1.5;
+}
 
 .cfg-list {
   background: var(--bg-surface);
@@ -745,6 +864,8 @@ select.mini-select,
 }
 .status-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .status-pill.warn { background: var(--warn-soft); color: var(--warn); }
+.status-pill.muted { background: var(--bg-subtle); color: var(--ink-secondary); }
+.inline-pill { margin-left: 6px; padding: 1px 7px; font-size: 10.5px; }
 
 .test-msg { font-size: 12px; min-height: 16px; }
 .test-msg.ok { color: var(--ok); }

@@ -46,16 +46,27 @@ class RagPool:
             entry.in_flight += 1
 
         # 若实例未就绪，在 per-workspace lock 内初始化（防同 workspace 并发双 init）
-        if entry.rag is None:
-            async with entry.lock:
-                if entry.rag is None:
-                    from src.graph_builder import _build_rag
+        try:
+            if entry.rag is None:
+                async with entry.lock:
+                    if entry.rag is None:
+                        from src.graph_builder import _build_rag
 
-                    rag = _build_rag(workspace=workspace)
-                    await rag.initialize_storages()
-                    entry.rag = rag
-                    async with self._global_lock:
-                        await self._evict_if_needed()
+                        rag = _build_rag(workspace=workspace)
+                        await rag.initialize_storages()
+                        entry.rag = rag
+                        async with self._global_lock:
+                            await self._evict_if_needed()
+        except BaseException:
+            async with self._global_lock:
+                entry.in_flight = max(0, entry.in_flight - 1)
+                if (
+                    entry.in_flight == 0
+                    and entry.rag is None
+                    and self._pool.get(workspace) is entry
+                ):
+                    del self._pool[workspace]
+            raise
         return entry.rag
 
     async def release(self, workspace: str) -> None:
@@ -109,6 +120,18 @@ class RagPool:
                 await entry.rag.finalize_storages()
             except Exception:
                 pass
+
+    async def invalidate_all(self) -> None:
+        """使池中所有缓存 workspace 失效并关闭（配置热更新时调用）。"""
+        async with self._global_lock:
+            entries = list(self._pool.values())
+            self._pool.clear()
+        for entry in entries:
+            if entry.rag is not None:
+                try:
+                    await entry.rag.finalize_storages()
+                except Exception:
+                    pass
 
 
 # 进程级单例（由 api.py lifespan 管理；CLI 入口用 get_pool 按需创建）

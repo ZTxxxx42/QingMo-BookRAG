@@ -1,14 +1,15 @@
 """SAG 启发式本地 BM25 全文索引与多轮证据追查（基于 SQLite FTS5，零外部依赖）。
 
 核心思想借鉴 SAG2：
-- 建库阶段零 LLM / 零 Embedding 成本，毫秒级为每本书原文分块建立 FTS5 BM25 倒排索引；
+- 建库阶段零 LLM / 零 Embedding 成本，毫秒级为每本书原文分块建立 FTS5 BM25 倒排索引（含章节/页码元数据）；
 - 中英文混合分词（英文按词、中文按二元切词 + 单字兜底），无需额外分词库即可精确召回专有名词、人名、术语；
-- 支持单轮 BM25 精确补强与多轮迭代追查（伪相关反馈：从首轮高分证据段落提取新关键词展开第二轮检索）。
+- 支持校准后的 BM25 相关性评分（结合 BM25 强度与查询词项覆盖率），以及单轮精确补强与多轮伪相关反馈追查。
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
 from collections import Counter
@@ -30,6 +31,12 @@ _STOPWORDS = {
     "因为", "所以", "但是", "如果", "一个", "他们", "她们", "它们", "我们", "你们",
     "自己", "没有", "已经", "通过", "进行", "主要", "关于", "书中", "请问", "一下",
 }
+
+_FTS_CREATE_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts
+USING fts5(chunk_id UNINDEXED, raw_text UNINDEXED, chapter UNINDEXED, page UNINDEXED, tokens, tokenize='unicode61')
+"""
+_EXPECTED_COLS = {"chunk_id", "raw_text", "chapter", "page", "tokens"}
 
 
 def tokenize_for_fts(text: str) -> str:
@@ -61,33 +68,76 @@ def _bm25_db_path(book: str) -> Path:
     return settings.working_dir / book / "bm25.db"
 
 
+def _ensure_fts_schema(conn: sqlite3.Connection) -> None:
+    """确保 chunks_fts 具备 5 列新 schema；若为旧 3 列 schema 则无损迁移重建。"""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
+    ).fetchone()
+    if not exists:
+        conn.execute(_FTS_CREATE_SQL)
+        return
+
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(chunks_fts)").fetchall()}
+    if _EXPECTED_COLS.issubset(cols):
+        return
+
+    # 兼容旧 3 列 schema (chunk_id, raw_text, tokens)：读出旧数据后重建并回填
+    legacy_rows: list[tuple[str, str, str, str, str]] = []
+    if {"chunk_id", "raw_text", "tokens"}.issubset(cols):
+        try:
+            for r in conn.execute("SELECT chunk_id, raw_text, tokens FROM chunks_fts").fetchall():
+                legacy_rows.append((r["chunk_id"], r["raw_text"], "", "", r["tokens"]))
+        except Exception as e:
+            logger.warning("读取旧 BM25 表失败，将直接重建空表: %r", e)
+
+    conn.execute("DROP TABLE IF EXISTS chunks_fts")
+    conn.execute(_FTS_CREATE_SQL)
+    if legacy_rows:
+        conn.executemany(
+            "INSERT INTO chunks_fts (chunk_id, raw_text, chapter, page, tokens) VALUES (?, ?, ?, ?, ?)",
+            legacy_rows,
+        )
+    conn.commit()
+    logger.info("BM25 FTS5 表结构已自动升级至 5 列 schema（迁移 %d 条记录）", len(legacy_rows))
+
+
 def _open_bm25_conn(db_file: Path) -> sqlite3.Connection:
     db_file.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_file), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts
-        USING fts5(chunk_id UNINDEXED, raw_text UNINDEXED, tokens, tokenize='unicode61')
-        """
-    )
+    _ensure_fts_schema(conn)
     return conn
 
 
-def index_book_chunks(book: str, chunks: list[str]) -> int:
-    """为指定书重建本地 BM25 FTS5 索引，返回入库块数。"""
+def index_book_chunks(book: str, chunks: list[str] | list[dict[str, Any]]) -> int:
+    """为指定书重建本地 BM25 FTS5 索引，返回入库块数。
+
+    兼容 ``list[str]``（纯文本块）与 ``list[dict]``（含 ``content``/``chapter``/``page``/``chunk_id``）。
+    """
     db_file = _bm25_db_path(book)
     conn = _open_bm25_conn(db_file)
     try:
         conn.execute("DELETE FROM chunks_fts")
-        rows = [
-            (f"bm25-{idx}", text, tokenize_for_fts(text))
-            for idx, text in enumerate(chunks)
-            if text and text.strip()
-        ]
+        rows: list[tuple[str, str, str, str, str]] = []
+        for idx, item in enumerate(chunks):
+            if isinstance(item, dict):
+                text = str(item.get("content") or item.get("text") or "").strip()
+                chunk_id = str(item.get("chunk_id") or f"bm25-{idx}")
+                chapter = str(item.get("chapter") or "").strip()
+                raw_page = item.get("page")
+                page_str = "" if raw_page is None else str(raw_page)
+            else:
+                text = str(item or "").strip()
+                chunk_id = f"bm25-{idx}"
+                chapter = ""
+                page_str = ""
+            if not text:
+                continue
+            rows.append((chunk_id, text, chapter, page_str, tokenize_for_fts(text)))
+
         conn.executemany(
-            "INSERT INTO chunks_fts (chunk_id, raw_text, tokens) VALUES (?, ?, ?)",
+            "INSERT INTO chunks_fts (chunk_id, raw_text, chapter, page, tokens) VALUES (?, ?, ?, ?, ?)",
             rows,
         )
         conn.commit()
@@ -123,9 +173,8 @@ def ensure_index_from_kv(book: str) -> bool:
         return False
 
 
-def _build_fts_or_query(query: str, max_terms: int = 24) -> str:
+def _unique_query_terms(query: str, max_terms: int = 24) -> list[str]:
     tokens = tokenize_for_fts(query).split()
-    # 去重保序
     uniq: list[str] = []
     seen: set[str] = set()
     for t in tokens:
@@ -134,24 +183,66 @@ def _build_fts_or_query(query: str, max_terms: int = 24) -> str:
             uniq.append(t)
         if len(uniq) >= max_terms:
             break
+    return uniq
+
+
+def _build_fts_or_query(query: str, max_terms: int = 24) -> str:
+    uniq = _unique_query_terms(query, max_terms=max_terms)
     if not uniq:
         return ""
     return " OR ".join(f'"{t}"' for t in uniq)
 
 
+def _parse_page(val: Any) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _calibrate_bm25_score(
+    raw_rank: float,
+    term_coverage: float,
+    total_docs: int,
+) -> float:
+    """将 SQLite FTS5 bm25() 原始负值与词项覆盖率融合为 [0, 1) 校准分。
+
+    标准公式：
+        bm25_strength = 1.0 - exp(-abs(min(0.0, raw_rank)) / 8.0)
+        score = bm25_strength * (0.35 + 0.65 * term_coverage)
+
+    对极小语料（<=4 块）或全部命中词项均触发 FTS5 IDF 截断（df >= N/2 导致
+    raw_rank ≈ -1e-6）的退化边界，用词项覆盖率保底避免合法强命中被误判为 0。
+    """
+    bm25_strength = 1.0 - math.exp(-abs(min(0.0, raw_rank)) / 8.0)
+    if total_docs <= 4 and abs(raw_rank) < 0.5:
+        bm25_strength = max(bm25_strength, 0.9 * term_coverage)
+    elif abs(raw_rank) < 1e-4 and term_coverage >= 0.5:
+        bm25_strength = max(bm25_strength, 0.6 * term_coverage)
+    return round(bm25_strength * (0.35 + 0.65 * term_coverage), 4)
+
+
 def search_bm25(book: str, query: str, top_k: int = 5) -> list[dict[str, Any]]:
-    """单轮本地 BM25 检索，返回按相关度降序的证据段落列表。"""
+    """单轮本地 BM25 检索，返回按校准相关度降序的证据段落列表。"""
     if not ensure_index_from_kv(book):
         return []
-    fts_q = _build_fts_or_query(query)
-    if not fts_q:
+    uniq_terms = _unique_query_terms(query)
+    if not uniq_terms:
         return []
+    fts_q = " OR ".join(f'"{t}"' for t in uniq_terms)
+    query_terms_set = set(uniq_terms)
+    total_unique_terms = len(query_terms_set)
+
     db_file = _bm25_db_path(book)
     conn = _open_bm25_conn(db_file)
     try:
+        total_docs_row = conn.execute("SELECT COUNT(*) AS cnt FROM chunks_fts").fetchone()
+        total_docs = int(total_docs_row["cnt"]) if total_docs_row else 0
         rows = conn.execute(
             """
-            SELECT chunk_id, raw_text, bm25(chunks_fts) AS rank
+            SELECT chunk_id, raw_text, chapter, page, tokens, bm25(chunks_fts) AS rank
               FROM chunks_fts
              WHERE chunks_fts MATCH ?
              ORDER BY rank ASC
@@ -159,18 +250,26 @@ def search_bm25(book: str, query: str, top_k: int = 5) -> list[dict[str, Any]]:
             """,
             (fts_q, top_k),
         ).fetchall()
-        # SQLite FTS5 bm25() 越小（越负）越相关，转为正分便于理解与比较
         out: list[dict[str, Any]] = []
         for r in rows:
             raw_rank = float(r["rank"])
-            score = round(1.0 / (1.0 + max(0.0, raw_rank + 10.0) / 10.0), 4) if raw_rank < 0 else round(1.0 / (1.0 + raw_rank), 4)
+            doc_terms = set((r["tokens"] or "").split())
+            matched = len(query_terms_set & doc_terms)
+            term_coverage = round(matched / total_unique_terms, 4) if total_unique_terms else 0.0
+            score = _calibrate_bm25_score(raw_rank, term_coverage, total_docs)
+            chapter_val = (r["chapter"] or "").strip() or None
             out.append({
                 "chunk_id": r["chunk_id"],
                 "content": r["raw_text"],
+                "chapter": chapter_val,
+                "page": _parse_page(r["page"]),
+                "term_coverage": term_coverage,
+                "raw_bm25": round(raw_rank, 4),
                 "score": score,
                 "file_path": book,
                 "source": "bm25",
             })
+        out.sort(key=lambda x: (-x["score"], x["raw_bm25"]))
         return out
     except Exception as e:
         logger.warning("BM25 检索失败 (book=%s): %r", book, e)
@@ -210,6 +309,7 @@ def iterative_bm25_search(
 
     hop1 = search_bm25(book, query, top_k=top_k)
     for item in hop1:
+        item.setdefault("hop", 1)
         seen_ids.add(item["chunk_id"])
         collected.append(item)
 

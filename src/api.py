@@ -12,7 +12,9 @@ from fastapi.staticfiles import StaticFiles
 
 from config import settings
 from src import db, task_store
+from src.logging_config import setup_logging
 from src.neo4j_client import close_async_driver
+from src.observability import RequestIdMiddleware
 from src.rag_pool import get_pool, shutdown_pool
 from src.routers import config as config_router
 from src.routers import documents as documents_router
@@ -21,8 +23,9 @@ from src.routers import query as query_router
 from src.routers import sessions as sessions_router
 from src.runtime import task_cleanup_loop
 
+if not logging.getLogger("book_kg").handlers:
+    setup_logging(settings.log_level, settings.log_dir / "app.log")
 logger = logging.getLogger("book_kg.api")
-logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager
@@ -77,7 +80,11 @@ if settings.cors_origins:
         allow_credentials="*" not in _cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
     )
+
+# 纯 ASGI Request-ID 中间件挂载在最外层，保证全链路日志关联且不缓冲 SSE 流
+app.add_middleware(RequestIdMiddleware)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 

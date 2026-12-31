@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/app.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/vis-network/standalone/umd/vis-network.min.js"></script>
   <script defer src="/static/app.js"></script>
 </head>
@@ -131,7 +132,10 @@
         <div class="graph-canvas" id="graph-canvas"></div>
 
         <aside class="graph-inspector" id="graph-inspector">
-          <h3 id="insp-title">实体详情</h3>
+          <div class="insp-head">
+            <h3 id="insp-title">实体详情</h3>
+            <span class="entity-type-badge" id="insp-type" style="display:none;"></span>
+          </div>
           <p id="insp-desc"></p>
           <div style="display:flex; gap:8px;">
             <button class="btn-primary" id="btn-insp-ask" style="flex:1;">围绕此实体提问</button>
@@ -156,7 +160,23 @@
         <div class="settings-inner">
           <div class="settings-header">
             <h1>配置中心</h1>
-            <p>通过下拉菜单快速切换模型、解析引擎与存储模式。所有 API Key 均由你自行填写，仅保存在本机 .env 文件中，绝不写入共享配置。</p>
+            <p>通过下拉菜单快速切换模型、解析引擎与存储模式。非敏感配置写入 config.yaml 且大多数改动保存后立即热生效；所有 API Key 仅保存在本机 .env 文件中，绝不写入共享配置。</p>
+          </div>
+
+          <!-- 管理员访问令牌（多人部署） -->
+          <div class="admin-auth-bar" id="admin-auth-bar">
+            <div class="admin-auth-head">
+              <div>
+                <strong>管理员访问令牌（多人部署）</strong>
+                <span class="admin-auth-sub">服务端设置 ADMIN_API_TOKEN 后，修改配置、连通性测试、上传/删除书籍与 Cypher 查询需附带 X-Admin-Token</span>
+              </div>
+              <span class="status-pill muted" id="st-auth-mode">本地免鉴权</span>
+            </div>
+            <div class="key-line">
+              <input type="password" id="admin-session-token" class="key-input" placeholder="输入当前会话的 X-Admin-Token（仅存浏览器当前标签页 sessionStorage）" autocomplete="off" />
+              <button class="btn-ghost" id="btn-apply-admin-token" type="button">应用令牌</button>
+              <button class="btn-ghost" id="btn-clear-admin-token" type="button">清除</button>
+            </div>
           </div>
 
           <!-- 6 项核心下拉配置 -->
@@ -449,6 +469,30 @@
                       <option value="false">关闭</option>
                     </select>
                   </div>
+                  <div class="adv-field">
+                    <label for="f-max_context_chars">最大上下文字符预算</label>
+                    <input type="number" id="f-max_context_chars" min="1000" max="200000" step="500" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="adv-section">
+                <h3>安全与多用户部署</h3>
+                <div class="adv-grid">
+                  <div class="adv-field">
+                    <label for="s-admin_api_token">
+                      服务端管理员令牌 ADMIN_API_TOKEN（仅存 .env）
+                      <span class="status-pill warn inline-pill" id="st-admin_api_token">未设置</span>
+                    </label>
+                    <input type="password" id="s-admin_api_token" placeholder="留空保持不变；设置后启用多人鉴权" autocomplete="new-password" />
+                  </div>
+                  <div class="adv-field">
+                    <label for="f-allow_private_test_urls">允许连通性测试访问内网地址</label>
+                    <select id="f-allow_private_test_urls">
+                      <option value="true">开启（允许测试本机 Ollama / Docker 容器）</option>
+                      <option value="false">关闭（公网部署防 SSRF）</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </div>
@@ -457,7 +501,7 @@
       </div>
 
       <div class="save-bar">
-        <span class="save-note">配置写入 config.yaml，密钥仅写入本机 .env，保存后重启后端生效</span>
+        <span class="save-note" id="save-note">配置写入 config.yaml，密钥仅写入本机 .env，绝大多数改动保存后立即热生效（无需重启）</span>
         <button class="btn-primary" id="btn-save-config">保存配置</button>
       </div>
     </section>

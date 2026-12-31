@@ -11,7 +11,6 @@ import math
 from typing import Any
 
 import httpx
-import numpy as np
 from openai import AsyncOpenAI, RateLimitError
 from tenacity import (
     retry,
@@ -30,11 +29,13 @@ logger = logging.getLogger("book_kg.remote_models")
 
 def make_embedding_func():
     """构造 LightRAG 的 EmbeddingFunc，调用 SiliconFlow /v1/embeddings。"""
+    import numpy as np
     from lightrag.utils import EmbeddingFunc
 
     client = AsyncOpenAI(
         api_key=settings.embedding_api_key or "EMPTY",
         base_url=settings.embedding_base_url,
+        timeout=settings.llm_timeout,
     )
 
     @retry(
@@ -43,7 +44,7 @@ def make_embedding_func():
         wait=wait_exponential(multiplier=2, min=2, max=30),
         reraise=True,
     )
-    async def _embed(texts: list[str]) -> np.ndarray:
+    async def _embed(texts: list[str]) -> Any:
         if not texts:
             return np.zeros((0, settings.embedding_dim), dtype=np.float32)
         resp = await client.embeddings.create(
@@ -62,6 +63,32 @@ def make_embedding_func():
 
 
 # ---------- rerank func（LightRAG 期望）----------
+
+_rerank_client: httpx.AsyncClient | None = None
+
+
+def _get_rerank_client() -> httpx.AsyncClient:
+    """惰性创建模块级复用的 httpx.AsyncClient（连接池 + keepalive）。"""
+    global _rerank_client
+    if _rerank_client is None or _rerank_client.is_closed:
+        _rerank_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            timeout=httpx.Timeout(30.0, connect=10.0),
+        )
+    return _rerank_client
+
+
+async def reset_remote_clients() -> None:
+    """关闭并重置共享远程 HTTP 客户端（配置热更新或测试清理时调用）。"""
+    global _rerank_client
+    cli = _rerank_client
+    _rerank_client = None
+    if cli is not None and not cli.is_closed:
+        try:
+            await cli.aclose()
+        except Exception:
+            pass
+
 
 def _retryable_http(exc: Exception) -> bool:
     """429/5xx/网络错误重试；4xx 业务错误直接抛。"""
@@ -87,7 +114,6 @@ def make_reranker_func():
         "Authorization": f"Bearer {settings.rerank_api_key}",
         "Content-Type": "application/json",
     }
-    timeout = httpx.Timeout(30.0, connect=10.0)
 
     @retry(
         retry=retry_if_exception(_retryable_http),
@@ -111,10 +137,10 @@ def make_reranker_func():
         }
         if top_n is not None:
             body["top_n"] = top_n
-        async with httpx.AsyncClient(timeout=timeout) as cli:
-            r = await cli.post(url, headers=headers, json=body)
-            r.raise_for_status()
-            data = r.json()
+        cli = _get_rerank_client()
+        r = await cli.post(url, headers=headers, json=body)
+        r.raise_for_status()
+        data = r.json()
 
         results = data.get("results", []) or []
         out: list[dict] = []

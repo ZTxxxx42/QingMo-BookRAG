@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from config import DATA_DIR, settings
 from src import task_store
@@ -29,6 +29,7 @@ from src.schemas import (
     UpsertRequest,
     validate_book,
 )
+from src.security import require_admin
 
 router = APIRouter()
 
@@ -59,7 +60,25 @@ def _sanitize_upload_filename(raw_name: str) -> str:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.post("/documents/upload")
+def _resolve_web_book_path(raw: str) -> Path:
+    """Web 路由专用书籍路径解析：严格限制在 data/books 内且必须为文件，绝不对外泄露宿主机绝对路径。"""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="非法书籍路径：文件名不能为空")
+    try:
+        path = resolve_book_path(cleaned, strict_dir=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="非法书籍路径：仅允许访问 data/books 目录内的文件")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="书籍不存在")
+    if path.is_dir():
+        raise HTTPException(status_code=400, detail="非法书籍路径：目标不能为目录")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"书籍不存在：{path.name}")
+    return path
+
+
+@router.post("/documents/upload", dependencies=[Depends(require_admin)])
 async def upload_document_endpoint(
     file: UploadFile = File(...),
     auto_ingest: bool = Form(True),
@@ -102,7 +121,7 @@ async def upload_document_endpoint(
     resp: dict = {
         "filename": filename,
         "size_bytes": total,
-        "saved_path": str(dest),
+        "saved_path": f"data/books/{filename}",
         "task_id": None,
         "status": "uploaded",
     }
@@ -113,12 +132,10 @@ async def upload_document_endpoint(
     return resp
 
 
-@router.post("/ingest", response_model=IngestResponse)
+@router.post("/ingest", response_model=IngestResponse, dependencies=[Depends(require_admin)])
 async def ingest_endpoint(req: IngestRequest) -> IngestResponse:
     """同步导入一本书（小书/测试用）。大书建议用 /ingest/async。"""
-    path = resolve_book_path(req.file)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail=f"书籍不存在：{path}")
+    path = _resolve_web_book_path(req.file)
     gate = get_ingest_gate()
     if await gate.try_acquire() is None:
         raise HTTPException(
@@ -133,21 +150,17 @@ async def ingest_endpoint(req: IngestRequest) -> IngestResponse:
     return IngestResponse(**info)
 
 
-@router.post("/ingest/async")
+@router.post("/ingest/async", dependencies=[Depends(require_admin)])
 async def ingest_async_endpoint(req: IngestRequest) -> dict:
     """异步导入：立即返回 task_id，后台执行，用 /tasks/{id} 查进度。"""
-    path = resolve_book_path(req.file)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail=f"书籍不存在：{path}")
+    path = _resolve_web_book_path(req.file)
     return await submit_ingest_task(str(path), req.max_chunks, kind="ingest")
 
 
-@router.post("/documents/upsert")
+@router.post("/documents/upsert", dependencies=[Depends(require_admin)])
 async def upsert_document_endpoint(req: UpsertRequest) -> dict:
     """按文件名 upsert（异步）：同 basename 已存在则先删后导。立即返回 task_id。"""
-    path = resolve_book_path(req.file)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail=f"书籍不存在：{path}")
+    path = _resolve_web_book_path(req.file)
     return await submit_ingest_task(str(path), req.max_chunks, kind="upsert")
 
 
@@ -191,7 +204,7 @@ async def document_detail_endpoint(book: str) -> dict:
     return d
 
 
-@router.delete("/documents/{book}")
+@router.delete("/documents/{book}", dependencies=[Depends(require_admin)])
 async def delete_document_endpoint(book: str) -> dict:
     """删除一整本书（其 workspace：Neo4j label 节点 + Qdrant 向量 + KV 子目录）。"""
     try:
@@ -204,20 +217,19 @@ async def delete_document_endpoint(book: str) -> dict:
         raise HTTPException(status_code=500, detail=safe_detail("删除失败", e))
 
 
-@router.post("/documents/{book}/refresh")
+@router.post("/documents/{book}/refresh", dependencies=[Depends(require_admin)])
 async def refresh_document_endpoint(book: str, req: RefreshRequest) -> dict:
     """刷新一本书（异步）：删旧 workspace 后重新导入指定文件。"""
-    target = req.file or book
     try:
-        path = resolve_book_path(target)
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    if not path.exists():
-        raise HTTPException(status_code=404, detail=f"书籍不存在：{path}")
+        validate_book(book)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    target = req.file or book
+    path = _resolve_web_book_path(target)
     return await submit_ingest_task(str(path), req.max_chunks, kind="refresh")
 
 
-@router.post("/entities/{entity_id}/edit")
+@router.post("/entities/{entity_id}/edit", dependencies=[Depends(require_admin)])
 async def edit_entity_endpoint(entity_id: str, req: EditEntityRequest, book: str) -> dict:
     """编辑实体（属性 / 重命名），自动重算 embedding 并同步向量库。"""
     try:
@@ -241,7 +253,7 @@ async def edit_entity_endpoint(entity_id: str, req: EditEntityRequest, book: str
         raise HTTPException(status_code=500, detail=safe_detail("编辑失败", e))
 
 
-@router.delete("/entities/{entity_id}")
+@router.delete("/entities/{entity_id}", dependencies=[Depends(require_admin)])
 async def delete_entity_endpoint(entity_id: str, book: str) -> dict:
     """删除单个实体（含其关系），同步清理向量库。"""
     try:
@@ -254,7 +266,7 @@ async def delete_entity_endpoint(entity_id: str, book: str) -> dict:
         raise HTTPException(status_code=500, detail=safe_detail("删除失败", e))
 
 
-@router.post("/relations/edit")
+@router.post("/relations/edit", dependencies=[Depends(require_admin)])
 async def edit_relation_endpoint(
     source: str, target: str, req: EditRelationRequest, book: str
 ) -> dict:
@@ -272,7 +284,7 @@ async def edit_relation_endpoint(
         raise HTTPException(status_code=500, detail=safe_detail("编辑失败", e))
 
 
-@router.delete("/relations")
+@router.delete("/relations", dependencies=[Depends(require_admin)])
 async def delete_relation_endpoint(source: str, target: str, book: str) -> dict:
     """删除一条关系（保留两端实体）。"""
     try:

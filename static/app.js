@@ -20,11 +20,48 @@
     presets: null,
     configValues: {},
     secretStatus: {},
+    authEnabled: false,
+    needsRestart: false,
     network: null,
     selectedNode: null,
   };
 
   // ===== 工具函数 =====
+  function sessionIdOf(s) {
+    return s ? (s.id || s.session_id || null) : null;
+  }
+
+  function getAdminToken() {
+    try {
+      return (sessionStorage.getItem("bookqa_admin_token") || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function setAdminToken(token) {
+    const val = String(token || "").trim();
+    try {
+      if (val) sessionStorage.setItem("bookqa_admin_token", val);
+      else sessionStorage.removeItem("bookqa_admin_token");
+    } catch {}
+  }
+
+  function adminHeaders(extra = {}) {
+    const headers = { ...extra };
+    const token = getAdminToken();
+    if (token) headers["X-Admin-Token"] = token;
+    return headers;
+  }
+
+  function handleAdminUnauthorized(res) {
+    if (res && res.status === 401) {
+      toast("需要管理员访问令牌 (401)：请在「配置中心」顶部填写 X-Admin-Token", "err");
+      return true;
+    }
+    return false;
+  }
+
   function toast(msg, kind = "") {
     const el = $("toast");
     el.textContent = msg;
@@ -42,10 +79,98 @@
   }
 
   function renderMd(text) {
-    if (window.marked && typeof window.marked.parse === "function") {
-      return window.marked.parse(text || "");
+    const raw = text || "";
+    if (
+      window.marked &&
+      typeof window.marked.parse === "function" &&
+      window.DOMPurify &&
+      typeof window.DOMPurify.sanitize === "function"
+    ) {
+      const html = window.marked.parse(raw);
+      return window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
     }
-    return escapeHtml(text || "").replace(/\n/g, "<br>");
+    return escapeHtml(raw).replace(/\n/g, "<br>");
+  }
+
+  function formatMs(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return "";
+    return n >= 1000 ? `${(n / 1000).toFixed(2)}s` : `${Math.round(n)}ms`;
+  }
+
+  function formatMetaLine(meta) {
+    if (!meta || typeof meta !== "object") return "";
+    const parts = [];
+    if (meta.refused) parts.push("拒答护栏已触发");
+    if (meta.total_ms !== undefined && meta.total_ms !== null) {
+      parts.push(`总耗时 ${formatMs(meta.total_ms)}`);
+    }
+    if (meta.ttft_ms !== undefined && meta.ttft_ms !== null) {
+      parts.push(`首字 ${formatMs(meta.ttft_ms)}`);
+    }
+    if (meta.lightrag_ms !== undefined && meta.lightrag_ms !== null && Number(meta.lightrag_ms) > 0) {
+      parts.push(`图谱 ${formatMs(meta.lightrag_ms)}`);
+    }
+    if (meta.bm25_ms !== undefined && meta.bm25_ms !== null && Number(meta.bm25_ms) > 0) {
+      parts.push(`BM25 ${formatMs(meta.bm25_ms)}`);
+    }
+    if (meta.hit_chunks !== undefined && meta.hit_chunks !== null) {
+      parts.push(`命中 ${meta.hit_chunks} 片段`);
+    }
+    if (meta.bm25_hits !== undefined && meta.bm25_hits !== null && Number(meta.bm25_hits) > 0) {
+      parts.push(`BM25 +${meta.bm25_hits}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function buildRefCardHtml(r) {
+    if (typeof r === "string") {
+      return `<div class="ref-card"><div class="ref-head"><span class="ref-pill graph">图谱</span><span class="ref-loc">${escapeHtml(r)}</span></div></div>`;
+    }
+    if (!r || typeof r !== "object") return "";
+
+    const idxHtml = r.index !== undefined && r.index !== null
+      ? `<span class="ref-idx">[${escapeHtml(r.index)}]</span>`
+      : "";
+
+    const srcLower = String(r.source || "").toLowerCase();
+    let pillClass = "graph";
+    let pillText = "图谱";
+    if (srcLower.includes("bm25")) {
+      if (Number(r.hop) >= 2) {
+        pillClass = "bm25-hop2";
+        pillText = "BM25·二跳";
+      } else {
+        pillClass = "bm25";
+        pillText = "BM25";
+      }
+    } else if (srcLower && !["graph", "lightrag", "kg"].includes(srcLower)) {
+      pillClass = "other";
+      pillText = r.source;
+    }
+    const pillHtml = `<span class="ref-pill ${pillClass}">${escapeHtml(pillText)}</span>`;
+
+    const locParts = [];
+    if (r.chapter) locParts.push(String(r.chapter));
+    if (r.page !== undefined && r.page !== null && String(r.page).trim() !== "") {
+      locParts.push(`第 ${r.page} 页`);
+    }
+    const locText = locParts.length
+      ? locParts.join(" · ")
+      : (r.file_path || r.reference_id || "未知出处");
+    const locTitle = r.file_path ? ` title="${escapeHtml(r.file_path)}"` : "";
+    const locHtml = `<span class="ref-loc"${locTitle}>${escapeHtml(locText)}</span>`;
+
+    const hasScore = r.score !== undefined && r.score !== null && !Number.isNaN(Number(r.score));
+    const scoreHtml = hasScore
+      ? `<span class="ref-score">score ${Number(r.score).toFixed(2)}</span>`
+      : "";
+
+    const snippetHtml = r.snippet
+      ? `<div class="ref-snippet">${escapeHtml(r.snippet)}</div>`
+      : "";
+
+    return `<div class="ref-card"><div class="ref-head">${idxHtml}${pillHtml}${locHtml}${scoreHtml}</div>${snippetHtml}</div>`;
   }
 
   function setVal(id, v) {
@@ -139,7 +264,11 @@
       li.querySelector(".side-item-del").onclick = async (e) => {
         e.stopPropagation();
         if (!confirm(`确定删除《${name}》及其知识图谱和索引吗？`)) return;
-        const r = await fetch(API + "/documents/" + encodeURIComponent(name), { method: "DELETE" });
+        const r = await fetch(API + "/documents/" + encodeURIComponent(name), {
+          method: "DELETE",
+          headers: adminHeaders(),
+        });
+        if (handleAdminUnauthorized(r)) return;
         if (r.ok) {
           toast(`已删除《${name}》`, "ok");
           if (state.activeBook === name) {
@@ -170,7 +299,9 @@
       const r = await fetch(API + "/stats?book=" + encodeURIComponent(book));
       if (!r.ok) { $("active-book-stat").textContent = ""; return; }
       const d = await r.json();
-      $("active-book-stat").textContent = `${d.entities ?? 0} 实体 · ${d.relations ?? 0} 关系`;
+      const totalNodes = d.total_nodes ?? d.entities ?? 0;
+      const totalRels = d.total_relationships ?? d.relations ?? 0;
+      $("active-book-stat").textContent = `${totalNodes} 实体 · ${totalRels} 关系`;
     } catch {
       $("active-book-stat").textContent = "";
     }
@@ -205,8 +336,17 @@
     fd.append("auto_ingest", "true");
 
     try {
-      const r = await fetch(API + "/documents/upload", { method: "POST", body: fd });
-      const d = await r.json();
+      const r = await fetch(API + "/documents/upload", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: fd,
+      });
+      if (handleAdminUnauthorized(r)) {
+        banner.className = "task-banner err";
+        banner.textContent = "上传需要管理员访问令牌，请在「配置中心」顶部填写 X-Admin-Token";
+        return;
+      }
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.detail || "上传失败");
       banner.textContent = `已上传，正在抽取知识图谱…`;
       if (d.task_id) pollTask(d.task_id, d.filename || file.name);
@@ -265,8 +405,9 @@
     }
     ul.innerHTML = "";
     for (const s of state.sessions) {
+      const sid = sessionIdOf(s);
       const li = document.createElement("li");
-      li.className = "side-item" + (state.activeSessionId === s.session_id ? " active" : "");
+      li.className = "side-item" + (state.activeSessionId === sid ? " active" : "");
       const title = s.title || "未命名对话";
       li.innerHTML = `
         <span class="side-item-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
@@ -274,15 +415,15 @@
       `;
       li.onclick = (e) => {
         if (e.target.closest(".side-item-del")) return;
-        openSession(s.session_id);
+        openSession(sid);
       };
       li.querySelector(".side-item-del").onclick = async (e) => {
         e.stopPropagation();
         await fetch(
-          `${API}/sessions/${encodeURIComponent(s.session_id)}?user_id=${encodeURIComponent(state.userId)}`,
+          `${API}/sessions/${encodeURIComponent(sid)}?user_id=${encodeURIComponent(state.userId)}`,
           { method: "DELETE" }
         );
-        if (state.activeSessionId === s.session_id) {
+        if (state.activeSessionId === sid) {
           state.activeSessionId = null;
           state.messages = [];
           renderMessages();
@@ -294,12 +435,13 @@
   }
 
   async function openSession(sessionId) {
+    if (!sessionId) return;
     const r = await fetch(
       `${API}/sessions/${encodeURIComponent(sessionId)}?user_id=${encodeURIComponent(state.userId)}`
     );
     if (!r.ok) return;
     const s = await r.json();
-    state.activeSessionId = s.session_id;
+    state.activeSessionId = sessionIdOf(s) || sessionId;
     state.messages = s.messages || [];
     renderSessions();
     renderMessages();
@@ -320,9 +462,10 @@
     });
     if (!r.ok) return null;
     const s = await r.json();
-    state.activeSessionId = s.session_id;
+    const sid = sessionIdOf(s);
+    state.activeSessionId = sid;
     await loadSessions();
-    return s.session_id;
+    return sid;
   }
 
   function renderMessages() {
@@ -355,13 +498,22 @@
       if (m.refs && m.refs.length) {
         const det = document.createElement("details");
         det.className = "refs-box";
-        det.innerHTML = `<summary>原文与图谱引用（${m.refs.length} 条）</summary><ul>${m.refs
-          .map((r) => `<li>${escapeHtml(typeof r === "string" ? r : r.file_path || r.reference_id || JSON.stringify(r))}</li>`)
-          .join("")}</ul>`;
+        det.innerHTML = `<summary>原文与图谱引用（${m.refs.length} 条）</summary><div class="refs-list">${m.refs
+          .map((r) => buildRefCardHtml(r))
+          .join("")}</div>`;
         bubble.appendChild(det);
       }
     }
     wrap.appendChild(bubble);
+    if (m.role === "assistant" && m.meta) {
+      const metaText = formatMetaLine(m.meta);
+      if (metaText) {
+        const metaEl = document.createElement("div");
+        metaEl.className = "msg-meta" + (m.meta.refused ? " refused" : "");
+        metaEl.textContent = metaText;
+        wrap.appendChild(metaEl);
+      }
+    }
     return wrap;
   }
 
@@ -380,7 +532,7 @@
     const sessionId = await createSessionIfNeeded();
 
     state.messages.push({ role: "user", content: question });
-    const assistantMsg = { role: "assistant", content: "", refs: [] };
+    const assistantMsg = { role: "assistant", content: "", refs: [], meta: null };
     state.messages.push(assistantMsg);
     renderMessages();
 
@@ -402,7 +554,10 @@
           user_id: state.userId,
         }),
       });
-      if (!resp.ok) throw new Error((await resp.json()).detail || "请求失败");
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || "请求失败");
+      }
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -420,15 +575,24 @@
           try {
             const evt = JSON.parse(raw);
             if (evt.type === "queue") {
-              lastBubble.innerHTML = `<span style="color:var(--ink-muted)">排队中，前方还有 ${evt.ahead} 个请求…</span>`;
+              const ahead = escapeHtml(evt.ahead ?? 0);
+              lastBubble.innerHTML = `<span style="color:var(--ink-muted)">排队中，前方还有 ${ahead} 个请求…</span>`;
             } else if (evt.type === "token") {
               assistantMsg.content += evt.content || "";
               lastBubble.innerHTML = renderMd(assistantMsg.content);
               $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
+            } else if (evt.type === "refuse") {
+              assistantMsg.content = evt.content || "知识库中未找到足够信息回答此问题。";
+              lastBubble.innerHTML = renderMd(assistantMsg.content);
+              $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
             } else if (evt.type === "references") {
-              assistantMsg.refs = evt.content || [];
+              assistantMsg.refs = Array.isArray(evt.content) ? evt.content : [];
+            } else if (evt.type === "meta") {
+              assistantMsg.meta = evt.content || evt.meta || null;
+            } else if (evt.type === "done") {
+              if (evt.meta) assistantMsg.meta = evt.meta;
             } else if (evt.type === "error") {
-              assistantMsg.content = `请求异常：${evt.content}`;
+              assistantMsg.content = `请求异常：${evt.content || "未知错误"}`;
               lastBubble.innerHTML = renderMd(assistantMsg.content);
             }
           } catch {}
@@ -448,22 +612,28 @@
   // ===== 知识图谱 =====
   function renderGraphData(data) {
     const container = $("graph-canvas");
-    const nodes = (data.nodes || []).map((n) => ({
-      id: n.id,
-      label: n.label || n.id,
-      title: n.description || n.id,
-      _raw: n,
-      color: {
-        background: "#1B5263",
-        border: "#123845",
-        highlight: { background: "#B54634", border: "#8A3224" },
-      },
-      font: { color: "#FFFFFF", size: 13 },
-    }));
+    const nodes = (data.nodes || []).map((n) => {
+      const displayName = n.name || n.id;
+      const typeTag = n.label ? ` [${n.label}]` : "";
+      const tip = `${displayName}${typeTag}${n.description ? "\n" + n.description : ""}`;
+      return {
+        id: n.id,
+        label: displayName,
+        title: tip,
+        _raw: n,
+        color: {
+          background: "#1B5263",
+          border: "#123845",
+          highlight: { background: "#B54634", border: "#8A3224" },
+        },
+        font: { color: "#FFFFFF", size: 13 },
+      };
+    });
     const edges = (data.edges || []).map((e) => ({
       from: e.from || e.source,
       to: e.to || e.target,
-      label: e.label || e.relation || "",
+      label: e.type || e.label || e.relation || "",
+      title: e.description || e.type || e.label || e.relation || "",
       font: { size: 11, align: "middle", color: "#5B6770" },
       color: { color: "#B8B2A6", highlight: "#1B5263" },
       arrows: "to",
@@ -491,7 +661,13 @@
       const clicked = nodes.find((n) => n.id === params.nodes[0]);
       if (!clicked) return;
       state.selectedNode = clicked;
-      $("insp-title").textContent = clicked.label;
+      $("insp-title").textContent = clicked._raw.name || clicked.id;
+      const typeEl = $("insp-type");
+      if (typeEl) {
+        const entityType = clicked._raw.label || "";
+        typeEl.textContent = entityType;
+        typeEl.style.display = entityType ? "inline-flex" : "none";
+      }
       $("insp-desc").textContent = clicked._raw.description || "暂无实体描述";
       $("graph-inspector").classList.add("open");
     });
@@ -543,12 +719,30 @@
       const cfg = await cRes.json();
       state.configValues = cfg.values || {};
       state.secretStatus = cfg.secret_status || {};
+      state.authEnabled = Boolean(cfg.auth_enabled);
+      state.needsRestart = Boolean(cfg.needs_restart);
 
       populateAdvancedFields();
       populateDropdowns();
       renderSecretBadges();
+      renderAuthStatus();
     } catch (e) {
       toast("加载配置失败：" + e.message, "err");
+    }
+  }
+
+  function renderAuthStatus() {
+    const authPill = $("st-auth-mode");
+    if (authPill) {
+      authPill.textContent = state.authEnabled ? "已开启鉴权" : "本地免鉴权";
+      authPill.className = "status-pill " + (state.authEnabled ? "ok" : "muted");
+    }
+    setVal("admin-session-token", getAdminToken());
+    const saveNote = $("save-note");
+    if (saveNote) {
+      saveNote.textContent = state.needsRestart
+        ? "当前存在仅启动期生效的底层参数变动，建议重启后端以完全生效"
+        : "配置写入 config.yaml，密钥仅写入本机 .env，绝大多数改动保存后立即热生效（无需重启）";
     }
   }
 
@@ -563,6 +757,7 @@
       "graph_storage", "vector_storage", "neo4j_uri", "neo4j_username", "qdrant_url",
       "top_k", "chunk_top_k", "hard_refuse_threshold", "max_upload_size_mb",
       "language", "response_type", "enable_bm25_supplement", "enable_query_rewrite", "include_references",
+      "max_context_chars", "allow_private_test_urls",
     ];
     for (const k of keys) setVal("f-" + k, v[k]);
 
@@ -709,12 +904,12 @@
   }
 
   function renderSecretBadges() {
-    for (const k of ["llm_api_key", "query_llm_api_key", "embedding_api_key", "rerank_api_key"]) {
+    for (const k of ["llm_api_key", "query_llm_api_key", "embedding_api_key", "rerank_api_key", "admin_api_token"]) {
       const badge = $("st-" + k);
       if (!badge) continue;
       const ok = Boolean(state.secretStatus[k]);
-      badge.textContent = ok ? "已配置" : "未填写";
-      badge.className = "status-pill " + (ok ? "ok" : "warn");
+      badge.textContent = ok ? "已配置" : (k === "admin_api_token" ? "未设置" : "未填写");
+      badge.className = "status-pill " + (ok ? "ok" : "warn") + (k === "admin_api_token" ? " inline-pill" : "");
     }
   }
 
@@ -751,17 +946,22 @@
       payload.password = getVal("s-neo4j_password") || undefined;
     } else if (target === "vector") {
       payload.engine = getVal("f-vector_storage");
-      payload.uri = getVal("f-qdrant_url");
+      payload.base_url = getVal("f-qdrant_url");
       payload.api_key = getVal("s-qdrant_api_key") || undefined;
     }
 
     try {
       const r = await fetch(API + "/config/test-connection", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: adminHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload),
       });
-      const d = await r.json();
+      if (handleAdminUnauthorized(r)) {
+        out.className = "test-msg err";
+        out.textContent = "鉴权失败 (401)：请在上方填写管理员访问令牌 (X-Admin-Token)";
+        return;
+      }
+      const d = await r.json().catch(() => ({}));
       out.className = "test-msg " + (d.ok ? "ok" : "err");
       out.textContent = (d.ok ? "连通正常" : "连接失败") + `（${d.latency_ms ?? 0}ms）：${d.detail || ""}`;
     } catch (e) {
@@ -807,12 +1007,14 @@
       enable_bm25_supplement: getVal("f-enable_bm25_supplement"),
       enable_query_rewrite: getVal("f-enable_query_rewrite"),
       include_references: getVal("f-include_references"),
+      max_context_chars: getVal("f-max_context_chars"),
+      allow_private_test_urls: getVal("f-allow_private_test_urls"),
     };
 
     const secrets = {};
     for (const sk of [
       "llm_api_key", "query_llm_api_key", "embedding_api_key",
-      "rerank_api_key", "qdrant_api_key", "neo4j_password",
+      "rerank_api_key", "qdrant_api_key", "neo4j_password", "admin_api_token",
     ]) {
       const val = getVal("s-" + sk);
       if (val) secrets[sk] = val;
@@ -821,25 +1023,38 @@
     try {
       const r1 = await fetch(API + "/config", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: adminHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(updates),
       });
-      if (!r1.ok) throw new Error((await r1.json()).detail || "保存配置失败");
-      const d1 = await r1.json();
+      if (handleAdminUnauthorized(r1)) return;
+      const d1 = await r1.json().catch(() => ({}));
+      if (!r1.ok) throw new Error(d1.detail || "保存配置失败");
 
       let secCount = 0;
+      let d2 = null;
       if (Object.keys(secrets).length) {
         const r2 = await fetch(API + "/config/secrets", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: adminHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(secrets),
         });
-        if (!r2.ok) throw new Error((await r2.json()).detail || "保存密钥失败");
-        secCount = (await r2.json()).saved.length;
+        if (handleAdminUnauthorized(r2)) return;
+        d2 = await r2.json().catch(() => ({}));
+        if (!r2.ok) throw new Error(d2.detail || "保存密钥失败");
+        secCount = (d2.saved || []).length;
+        if (secrets.admin_api_token && (d2.saved || []).includes("admin_api_token")) {
+          setAdminToken(secrets.admin_api_token);
+        }
         for (const sk of Object.keys(secrets)) setVal("s-" + sk, "");
       }
 
-      toast(`已保存 ${d1.saved.length} 项配置` + (secCount ? `与 ${secCount} 项密钥` : "") + "，重启后端后生效", "ok");
+      const needsRestart = Boolean(d1.needs_restart || (d2 && d2.needs_restart));
+      const summary = `${(d1.saved || []).length} 项配置` + (secCount ? `与 ${secCount} 项密钥` : "");
+      if (needsRestart) {
+        toast(`已保存 ${summary}，部分底层参数需重启后端后生效`, "ok");
+      } else {
+        toast(`已保存并热生效（无需重启）：${summary}`, "ok");
+      }
       await loadSettingsData();
     } catch (e) {
       toast("保存失败：" + e.message, "err");
@@ -882,11 +1097,11 @@
       if (e.key === "Enter") searchSubgraph($("graph-search").value.trim());
     };
     $("btn-insp-expand").onclick = () => {
-      if (state.selectedNode) searchSubgraph(state.selectedNode.label);
+      if (state.selectedNode) searchSubgraph(state.selectedNode.id);
     };
     $("btn-insp-ask").onclick = () => {
       if (!state.selectedNode) return;
-      const name = state.selectedNode.label;
+      const name = state.selectedNode.id;
       switchView("chat");
       sendChat(`请结合原书内容，详细介绍“${name}”及其在书中的关键作用与关联人物。`);
     };
@@ -898,15 +1113,44 @@
       try {
         const r = await fetch(API + "/cypher", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: adminHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ cypher, limit: 50 }),
         });
-        const d = await r.json();
-        out.textContent = r.ok ? JSON.stringify(d.rows, null, 2) : `错误：${d.detail}`;
+        if (handleAdminUnauthorized(r)) {
+          out.textContent = "错误：鉴权失败 (401)，请在「配置中心」顶部填写管理员访问令牌 (X-Admin-Token)";
+          return;
+        }
+        const d = await r.json().catch(() => ({}));
+        out.textContent = r.ok ? JSON.stringify(d.rows, null, 2) : `错误：${d.detail || "执行失败"}`;
       } catch (e) {
         out.textContent = `错误：${e.message}`;
       }
     };
+
+    // 管理员令牌会话控制
+    const applyAdminToken = () => {
+      const val = getVal("admin-session-token");
+      setAdminToken(val);
+      toast(val ? "管理员令牌已应用于当前会话" : "已清空当前会话管理员令牌", "ok");
+    };
+    if ($("btn-apply-admin-token")) {
+      $("btn-apply-admin-token").onclick = applyAdminToken;
+    }
+    if ($("btn-clear-admin-token")) {
+      $("btn-clear-admin-token").onclick = () => {
+        setVal("admin-session-token", "");
+        setAdminToken("");
+        toast("已清除当前会话的管理员令牌");
+      };
+    }
+    if ($("admin-session-token")) {
+      $("admin-session-token").onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyAdminToken();
+        }
+      };
+    }
 
     // 配置中心下拉联动
     for (const kind of ["extract_llm", "query_llm", "embedding", "rerank", "ocr"]) {
