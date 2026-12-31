@@ -24,8 +24,8 @@ rerank_base_url: https://api.siliconflow.cn/v1
 rerank_model: BAAI/bge-reranker-v2-m3
 enable_rerank: true
 
-# ===== 存储架构（MemgraphStorage / Neo4JStorage；NanoVectorDBStorage / QdrantVectorDBStorage）=====
-graph_storage: MemgraphStorage
+# ===== 存储架构（NetworkXStorage / MemgraphStorage / Neo4JStorage；NanoVectorDBStorage / QdrantVectorDBStorage）=====
+graph_storage: NetworkXStorage
 vector_storage: NanoVectorDBStorage
 neo4j_uri: bolt://localhost:7687
 neo4j_username: neo4j

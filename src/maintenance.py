@@ -146,15 +146,17 @@ async def delete_document(book: str) -> dict:
             except Exception:
                 pass
 
-    # 3) 兜底：直接按 Neo4j label 删节点（显式写事务，防 LightRAG 漏删）+ 删 KV 子目录
-    from src.neo4j_client import run_write_cypher
+    # 3) 兜底：Bolt 图数据库模式按 label 删节点（显式写事务，防 LightRAG 漏删）+ 删 KV 子目录
+    # NetworkXStorage 零容器模式下跳过 Bolt，直接删除 workspace 子目录即可清除 GraphML
+    if settings.graph_storage != "NetworkXStorage":
+        from src.neo4j_client import run_write_cypher
 
-    try:
-        label = book.replace("`", "``")
-        await run_write_cypher(f"MATCH (n:`{label}`) DETACH DELETE n")
-    except Exception:
-        pass
-    # 删 KV 子目录
+        try:
+            label = book.replace("`", "``")
+            await run_write_cypher(f"MATCH (n:`{label}`) DETACH DELETE n")
+        except Exception:
+            pass
+    # 删 KV / 本地 GraphML / NanoVectorDB 子目录
     sub = settings.working_dir / book
     if sub.exists() and sub.is_dir():
         import shutil

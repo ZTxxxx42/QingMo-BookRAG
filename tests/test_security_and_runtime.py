@@ -4,13 +4,15 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from config import settings
 from src import api
 from src.runtime import NonBlockingGate
 from src.schemas import validate_book
 from src.session_store import validate_session_id
 
 
-def test_cypher_rejects_write_queries_even_starting_with_match() -> None:
+def test_cypher_rejects_write_queries_even_starting_with_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "graph_storage", "MemgraphStorage")
     client = TestClient(api.app)
     dangerous_queries = [
         "MATCH (n) DETACH DELETE n",
@@ -26,6 +28,7 @@ def test_cypher_rejects_write_queries_even_starting_with_match() -> None:
 
 
 def test_cypher_allows_readonly_query_via_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "graph_storage", "MemgraphStorage")
     captured = {}
 
     async def fake_read(cypher: str, book: str | None = None):

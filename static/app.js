@@ -1,7 +1,10 @@
-/* 书阁 · Book Q&A Assistant 前端主控逻辑 */
+/* 青墨书斋 (QingMo-BookRAG) · 前端主控逻辑 */
 (() => {
   const $ = (id) => document.getElementById(id);
   const API = "";
+
+  // 缓存初始欢迎节点，避免清空消息区后丢失引用
+  const welcomeEl = $("chat-welcome");
 
   // ===== 状态 =====
   const state = {
@@ -17,12 +20,14 @@
     activeSessionId: null,
     messages: [],
     streaming: false,
+    abortController: null,
     presets: null,
     configValues: {},
     secretStatus: {},
     authEnabled: false,
     needsRestart: false,
     network: null,
+    lastGraphData: null,
     selectedNode: null,
   };
 
@@ -102,20 +107,26 @@
     if (!meta || typeof meta !== "object") return "";
     const parts = [];
     if (meta.refused) parts.push("拒答护栏已触发");
-    if (meta.total_ms !== undefined && meta.total_ms !== null) {
-      parts.push(`总耗时 ${formatMs(meta.total_ms)}`);
+    if (meta.aborted) parts.push("已手动停止");
+
+    const lrMs = Number(meta.lightrag_ms || 0);
+    const bmMs = Number(meta.bm25_ms || 0);
+    if (lrMs > 0 && bmMs > 0) {
+      parts.push(`检索 ${formatMs(lrMs + bmMs)}`);
+    } else if (lrMs > 0) {
+      parts.push(`检索 ${formatMs(lrMs)}`);
+    } else if (bmMs > 0) {
+      parts.push(`BM25 ${formatMs(bmMs)}`);
     }
+
     if (meta.ttft_ms !== undefined && meta.ttft_ms !== null) {
       parts.push(`首字 ${formatMs(meta.ttft_ms)}`);
     }
-    if (meta.lightrag_ms !== undefined && meta.lightrag_ms !== null && Number(meta.lightrag_ms) > 0) {
-      parts.push(`图谱 ${formatMs(meta.lightrag_ms)}`);
-    }
-    if (meta.bm25_ms !== undefined && meta.bm25_ms !== null && Number(meta.bm25_ms) > 0) {
-      parts.push(`BM25 ${formatMs(meta.bm25_ms)}`);
+    if (meta.total_ms !== undefined && meta.total_ms !== null) {
+      parts.push(`总计 ${formatMs(meta.total_ms)}`);
     }
     if (meta.hit_chunks !== undefined && meta.hit_chunks !== null) {
-      parts.push(`命中 ${meta.hit_chunks} 片段`);
+      parts.push(`命中 ${meta.hit_chunks} 段`);
     }
     if (meta.bm25_hits !== undefined && meta.bm25_hits !== null && Number(meta.bm25_hits) > 0) {
       parts.push(`BM25 +${meta.bm25_hits}`);
@@ -167,10 +178,29 @@
       : "";
 
     const snippetHtml = r.snippet
-      ? `<div class="ref-snippet">${escapeHtml(r.snippet)}</div>`
+      ? `<div class="ref-snippet">“${escapeHtml(r.snippet)}”</div>`
       : "";
 
     return `<div class="ref-card"><div class="ref-head">${idxHtml}${pillHtml}${locHtml}${scoreHtml}</div>${snippetHtml}</div>`;
+  }
+
+  function buildInkTypingHtml(label = "正在检索书库并斟酌作答…") {
+    return `<div class="ink-typing"><span class="ink-dots" aria-hidden="true"><span></span><span></span><span></span></span><span>${escapeHtml(label)}</span></div>`;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
   }
 
   function setVal(id, v) {
@@ -184,14 +214,45 @@
     return el ? el.value.trim() : "";
   }
 
+  function autoResizeInput() {
+    const input = $("chat-input");
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  }
+
+  function setDrawerOpen(open) {
+    const sb = $("sidebar");
+    const bd = $("sidebar-backdrop");
+    if (sb) sb.classList.toggle("open", open);
+    if (bd) bd.classList.toggle("show", open);
+  }
+
   // ===== 主题切换 =====
+  function updateThemeIcon(theme) {
+    const icon = $("theme-icon");
+    if (!icon) return;
+    if (theme === "dark") {
+      // 当前夜间：显示太阳图标以切回宣纸日间
+      icon.innerHTML = `<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>`;
+    } else {
+      // 当前日间：显示弯月图标以切换墨夜主题
+      icon.innerHTML = `<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>`;
+    }
+  }
+
   function initTheme() {
     const saved = localStorage.getItem("bookqa_theme") || "light";
     document.documentElement.setAttribute("data-theme", saved);
+    updateThemeIcon(saved);
     $("btn-theme").onclick = () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
       localStorage.setItem("bookqa_theme", next);
+      updateThemeIcon(next);
+      if (state.lastGraphData && state.network) {
+        renderGraphData(state.lastGraphData);
+      }
     };
   }
 
@@ -206,7 +267,7 @@
       b.classList.toggle("active", b.dataset.view === view);
     });
     $("btn-open-settings").classList.toggle("active", view === "settings");
-    $("sidebar").classList.remove("open");
+    setDrawerOpen(false);
 
     if (pushUrl && window.history && window.history.replaceState) {
       const url = view === "settings" ? "/settings" : "/";
@@ -215,8 +276,9 @@
       }
     }
 
-    if (view === "graph" && state.activeBook) {
-      loadTopGraph();
+    if (view === "graph") {
+      updateCypherStorageNotice();
+      if (state.activeBook) loadTopGraph();
     }
     if (view === "settings" && !state.presets) {
       loadSettingsData();
@@ -233,7 +295,7 @@
       if (!state.activeBook && state.books.length) {
         selectBook(state.books[0].book || state.books[0].workspace || state.books[0].name);
       }
-    } catch (e) {
+    } catch {
       $("book-list").innerHTML = `<li class="side-empty">加载书库失败</li>`;
     }
   }
@@ -245,7 +307,7 @@
   function renderBooks() {
     const ul = $("book-list");
     if (!state.books.length) {
-      ul.innerHTML = `<li class="side-empty">暂无书籍，拖入上方区域导入</li>`;
+      ul.innerHTML = `<li class="side-empty">暂无藏书，拖入上方区域收录</li>`;
       return;
     }
     ul.innerHTML = "";
@@ -255,11 +317,12 @@
       li.className = "side-item" + (state.activeBook === name ? " active" : "");
       li.innerHTML = `
         <span class="side-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
-        <button class="side-item-del" title="删除此书">删除</button>
+        <button class="side-item-del" title="删除此书" type="button">删除</button>
       `;
       li.onclick = (e) => {
         if (e.target.closest(".side-item-del")) return;
         selectBook(name);
+        setDrawerOpen(false);
       };
       li.querySelector(".side-item-del").onclick = async (e) => {
         e.stopPropagation();
@@ -411,7 +474,7 @@
       const title = s.title || "未命名对话";
       li.innerHTML = `
         <span class="side-item-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
-        <button class="side-item-del" title="删除对话">删除</button>
+        <button class="side-item-del" title="删除对话" type="button">删除</button>
       `;
       li.onclick = (e) => {
         if (e.target.closest(".side-item-del")) return;
@@ -470,14 +533,15 @@
 
   function renderMessages() {
     const box = $("chat-messages");
-    const welcome = $("chat-welcome");
     if (!state.messages.length) {
       box.innerHTML = "";
-      box.appendChild(welcome);
-      welcome.style.display = "block";
+      if (welcomeEl) {
+        welcomeEl.style.display = "block";
+        box.appendChild(welcomeEl);
+      }
       return;
     }
-    welcome.style.display = "none";
+    if (welcomeEl) welcomeEl.style.display = "none";
     box.innerHTML = "";
     for (const m of state.messages) {
       box.appendChild(buildMessageNode(m));
@@ -491,30 +555,89 @@
     wrap.className = "msg " + m.role;
     const bubble = document.createElement("div");
     bubble.className = "bubble";
+
     if (m.role === "user") {
       bubble.textContent = m.content;
+      wrap.appendChild(bubble);
+      return wrap;
+    }
+
+    if (m.pending && !m.content) {
+      bubble.innerHTML = buildInkTypingHtml();
     } else {
       bubble.innerHTML = renderMd(m.content || "…");
-      if (m.refs && m.refs.length) {
-        const det = document.createElement("details");
-        det.className = "refs-box";
-        det.innerHTML = `<summary>原文与图谱引用（${m.refs.length} 条）</summary><div class="refs-list">${m.refs
-          .map((r) => buildRefCardHtml(r))
-          .join("")}</div>`;
-        bubble.appendChild(det);
-      }
+    }
+
+    if (m.refs && m.refs.length) {
+      const det = document.createElement("details");
+      det.className = "refs-box";
+      det.innerHTML = `<summary>原文与图谱引用（${m.refs.length} 条）</summary><div class="refs-list">${m.refs
+        .map((r) => buildRefCardHtml(r))
+        .join("")}</div>`;
+      bubble.appendChild(det);
     }
     wrap.appendChild(bubble);
-    if (m.role === "assistant" && m.meta) {
-      const metaText = formatMetaLine(m.meta);
+
+    const metaText = m.meta ? formatMetaLine(m.meta) : "";
+    const canCopy = Boolean(m.content && !m.pending);
+    if (metaText || canCopy) {
+      const footer = document.createElement("div");
+      footer.className = "msg-footer";
+
       if (metaText) {
         const metaEl = document.createElement("div");
-        metaEl.className = "msg-meta" + (m.meta.refused ? " refused" : "");
+        metaEl.className = "msg-meta" + (m.meta && m.meta.refused ? " refused" : "");
         metaEl.textContent = metaText;
-        wrap.appendChild(metaEl);
+        footer.appendChild(metaEl);
       }
+
+      if (canCopy) {
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "msg-copy-btn";
+        copyBtn.title = "复制此条回答（Markdown）";
+        copyBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>复制</span>`;
+        copyBtn.onclick = async () => {
+          try {
+            await copyText(m.content);
+            copyBtn.classList.add("copied");
+            copyBtn.querySelector("span").textContent = "已复制";
+            setTimeout(() => {
+              copyBtn.classList.remove("copied");
+              const sp = copyBtn.querySelector("span");
+              if (sp) sp.textContent = "复制";
+            }, 1800);
+          } catch {
+            toast("复制失败，请手动选中复制", "err");
+          }
+        };
+        footer.appendChild(copyBtn);
+      }
+
+      wrap.appendChild(footer);
     }
+
     return wrap;
+  }
+
+  function setStreamingUi(active) {
+    state.streaming = active;
+    const sendBtn = $("btn-send");
+    const stopBtn = $("btn-stop");
+    if (sendBtn) {
+      sendBtn.disabled = active;
+      sendBtn.style.display = active ? "none" : "inline-flex";
+    }
+    if (stopBtn) {
+      stopBtn.style.display = active ? "inline-flex" : "none";
+    }
+  }
+
+  function stopStreaming() {
+    if (state.abortController) {
+      state.abortController.abort();
+      state.abortController = null;
+    }
   }
 
   async function sendChat(textOverride) {
@@ -527,23 +650,26 @@
     const question = (textOverride !== undefined ? textOverride : input.value).trim();
     if (!question) return;
     input.value = "";
+    autoResizeInput();
 
     const history = state.messages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
     const sessionId = await createSessionIfNeeded();
 
     state.messages.push({ role: "user", content: question });
-    const assistantMsg = { role: "assistant", content: "", refs: [], meta: null };
+    const assistantMsg = { role: "assistant", content: "", refs: [], meta: null, pending: true };
     state.messages.push(assistantMsg);
     renderMessages();
 
     const lastBubble = $("chat-messages").lastElementChild.querySelector(".bubble");
-    state.streaming = true;
-    $("btn-send").disabled = true;
+    const controller = new AbortController();
+    state.abortController = controller;
+    setStreamingUi(true);
 
     try {
       const resp = await fetch(API + "/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           question,
           book: state.activeBook,
@@ -575,13 +701,15 @@
           try {
             const evt = JSON.parse(raw);
             if (evt.type === "queue") {
-              const ahead = escapeHtml(evt.ahead ?? 0);
-              lastBubble.innerHTML = `<span style="color:var(--ink-muted)">排队中，前方还有 ${ahead} 个请求…</span>`;
+              const ahead = evt.ahead ?? 0;
+              lastBubble.innerHTML = buildInkTypingHtml(`排队中，前方还有 ${ahead} 个请求…`);
             } else if (evt.type === "token") {
+              assistantMsg.pending = false;
               assistantMsg.content += evt.content || "";
               lastBubble.innerHTML = renderMd(assistantMsg.content);
               $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
             } else if (evt.type === "refuse") {
+              assistantMsg.pending = false;
               assistantMsg.content = evt.content || "知识库中未找到足够信息回答此问题。";
               lastBubble.innerHTML = renderMd(assistantMsg.content);
               $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
@@ -592,67 +720,161 @@
             } else if (evt.type === "done") {
               if (evt.meta) assistantMsg.meta = evt.meta;
             } else if (evt.type === "error") {
+              assistantMsg.pending = false;
               assistantMsg.content = `请求异常：${evt.content || "未知错误"}`;
               lastBubble.innerHTML = renderMd(assistantMsg.content);
             }
           } catch {}
         }
       }
+      assistantMsg.pending = false;
       renderMessages();
       loadSessions();
     } catch (e) {
-      assistantMsg.content = `答复失败：${e.message}`;
+      assistantMsg.pending = false;
+      if (e && e.name === "AbortError") {
+        if (!assistantMsg.content) {
+          assistantMsg.content = "已停止本次生成。";
+        }
+        assistantMsg.meta = { ...(assistantMsg.meta || {}), aborted: true };
+        toast("已停止生成");
+      } else {
+        assistantMsg.content = `答复失败：${e.message}`;
+      }
       renderMessages();
     } finally {
-      state.streaming = false;
-      $("btn-send").disabled = false;
+      state.abortController = null;
+      setStreamingUi(false);
     }
   }
 
   // ===== 知识图谱 =====
+  function getGraphThemePalette() {
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    if (dark) {
+      return {
+        nodeBg: "#1F4858",
+        nodeBorder: "#5FB3C9",
+        nodeHoverBg: "#275A6E",
+        nodeHoverBorder: "#87CFE2",
+        nodeHighlightBg: "#B95443",
+        nodeHighlightBorder: "#E88D7D",
+        nodeFont: "#ECF4F7",
+        edgeColor: "#3A4B5A",
+        edgeHover: "#5FB3C9",
+        edgeHighlight: "#5FB3C9",
+        edgeFont: "#9AA8B5",
+        edgeFontStroke: "#0F1419",
+      };
+    }
+    return {
+      nodeBg: "#164E5E",
+      nodeBorder: "#0E3845",
+      nodeHoverBg: "#1D6174",
+      nodeHoverBorder: "#0E3845",
+      nodeHighlightBg: "#B54634",
+      nodeHighlightBorder: "#8B3224",
+      nodeFont: "#FFFFFF",
+      edgeColor: "#C5BEB0",
+      edgeHover: "#164E5E",
+      edgeHighlight: "#164E5E",
+      edgeFont: "#52606B",
+      edgeFontStroke: "#F7F5EE",
+    };
+  }
+
+  function updateCypherStorageNotice() {
+    const note = $("cypher-nx-note");
+    if (!note) return;
+    const engine = state.configValues.graph_storage || getVal("f-graph_storage") || "NetworkXStorage";
+    note.style.display = engine === "NetworkXStorage" ? "block" : "none";
+  }
+
   function renderGraphData(data) {
+    state.lastGraphData = data;
     const container = $("graph-canvas");
+    const pal = getGraphThemePalette();
+
+    const rawEdges = data.edges || [];
+    const degreeMap = new Map();
+    for (const e of rawEdges) {
+      const src = e.from || e.source;
+      const tgt = e.to || e.target;
+      if (src) degreeMap.set(src, (degreeMap.get(src) || 0) + 1);
+      if (tgt) degreeMap.set(tgt, (degreeMap.get(tgt) || 0) + 1);
+    }
+
     const nodes = (data.nodes || []).map((n) => {
       const displayName = n.name || n.id;
       const typeTag = n.label ? ` [${n.label}]` : "";
       const tip = `${displayName}${typeTag}${n.description ? "\n" + n.description : ""}`;
+      const degree = n.degree !== undefined && n.degree !== null
+        ? Number(n.degree)
+        : (degreeMap.get(n.id) || 0);
       return {
         id: n.id,
         label: displayName,
         title: tip,
         _raw: n,
+        _degree: degree,
         color: {
-          background: "#1B5263",
-          border: "#123845",
-          highlight: { background: "#B54634", border: "#8A3224" },
+          background: pal.nodeBg,
+          border: pal.nodeBorder,
+          hover: { background: pal.nodeHoverBg, border: pal.nodeHoverBorder },
+          highlight: { background: pal.nodeHighlightBg, border: pal.nodeHighlightBorder },
         },
-        font: { color: "#FFFFFF", size: 13 },
+        font: { color: pal.nodeFont, size: 13, face: "Noto Sans SC, Inter, sans-serif" },
       };
     });
-    const edges = (data.edges || []).map((e) => ({
+
+    const edges = rawEdges.map((e) => ({
       from: e.from || e.source,
       to: e.to || e.target,
       label: e.type || e.label || e.relation || "",
       title: e.description || e.type || e.label || e.relation || "",
-      font: { size: 11, align: "middle", color: "#5B6770" },
-      color: { color: "#B8B2A6", highlight: "#1B5263" },
-      arrows: "to",
+      font: {
+        size: 11,
+        align: "middle",
+        color: pal.edgeFont,
+        strokeWidth: 3,
+        strokeColor: pal.edgeFontStroke,
+      },
+      color: { color: pal.edgeColor, hover: pal.edgeHover, highlight: pal.edgeHighlight },
+      smooth: { type: "continuous" },
+      arrows: { to: { enabled: true, scaleFactor: 0.72 } },
     }));
+
     $("graph-meta").textContent = `${nodes.length} 节点 · ${edges.length} 连线`;
 
     if (!window.vis) {
       container.innerHTML = `<div style="padding:32px;color:var(--ink-muted)">图谱渲染库未加载（需联网加载 vis-network）</div>`;
       return;
     }
+
+    if (state.network && typeof state.network.destroy === "function") {
+      state.network.destroy();
+    }
+
     state.network = new window.vis.Network(
       container,
       { nodes: new window.vis.DataSet(nodes), edges: new window.vis.DataSet(edges) },
       {
-        physics: { stabilization: { iterations: 120 }, barnesHut: { gravitationalConstant: -2600 } },
-        interaction: { hover: true, tooltipDelay: 180 },
-        nodes: { shape: "box", margin: 8, borderWidth: 1, shapeProperties: { borderRadius: 6 } },
+        physics: {
+          stabilization: { iterations: 120 },
+          barnesHut: { gravitationalConstant: -2600, springLength: 130 },
+        },
+        interaction: { hover: true, tooltipDelay: 180, navigationButtons: false },
+        nodes: {
+          shape: "box",
+          margin: { top: 7, right: 11, bottom: 7, left: 11 },
+          borderWidth: 1.4,
+          shapeProperties: { borderRadius: 7 },
+          shadow: { enabled: true, color: "rgba(0,0,0,0.08)", size: 6, x: 0, y: 2 },
+        },
+        edges: { width: 1.25, selectionWidth: 2 },
       }
     );
+
     state.network.on("click", (params) => {
       if (!params.nodes.length) {
         $("graph-inspector").classList.remove("open");
@@ -662,15 +884,39 @@
       if (!clicked) return;
       state.selectedNode = clicked;
       $("insp-title").textContent = clicked._raw.name || clicked.id;
+
       const typeEl = $("insp-type");
       if (typeEl) {
         const entityType = clicked._raw.label || "";
         typeEl.textContent = entityType;
         typeEl.style.display = entityType ? "inline-flex" : "none";
       }
+
+      const degEl = $("insp-degree");
+      if (degEl) {
+        const deg = clicked._degree ?? 0;
+        degEl.textContent = `关联度 ${deg}`;
+        degEl.style.display = "inline-flex";
+      }
+
       $("insp-desc").textContent = clicked._raw.description || "暂无实体描述";
       $("graph-inspector").classList.add("open");
     });
+  }
+
+  function zoomGraph(factor) {
+    if (!state.network) return;
+    const scale = state.network.getScale();
+    const next = Math.max(0.18, Math.min(3.5, scale * factor));
+    state.network.moveTo({
+      scale: next,
+      animation: { duration: 200, easingFunction: "easeInOutQuad" },
+    });
+  }
+
+  function fitGraph() {
+    if (!state.network) return;
+    state.network.fit({ animation: { duration: 260, easingFunction: "easeInOutQuad" } });
   }
 
   async function loadTopGraph() {
@@ -726,6 +972,7 @@
       populateDropdowns();
       renderSecretBadges();
       renderAuthStatus();
+      updateCypherStorageNotice();
     } catch (e) {
       toast("加载配置失败：" + e.message, "err");
     }
@@ -795,6 +1042,13 @@
     sel.value = matchedId || (allowCustom ? "__custom__" : list[0]?.id || "");
   }
 
+  function resolveStorageBundle(graphEngine, vectorEngine) {
+    if (graphEngine === "NetworkXStorage" && vectorEngine === "NanoVectorDBStorage") return "zero";
+    if (graphEngine === "MemgraphStorage" && vectorEngine === "NanoVectorDBStorage") return "lite";
+    if (graphEngine === "Neo4JStorage" && vectorEngine === "QdrantVectorDBStorage") return "scale";
+    return "custom";
+  }
+
   function populateDropdowns() {
     const v = state.configValues;
     const p = state.presets;
@@ -809,12 +1063,10 @@
     });
     fillSelect("sel-ocr", p.ocr, (x) => x.engine === (v.pdf_parser_engine || "legacy"), false);
 
-    // 存储架构映射
-    const g = v.graph_storage || "MemgraphStorage";
+    // 存储架构映射（默认零容器 NetworkXStorage + NanoVectorDBStorage）
+    const g = v.graph_storage || "NetworkXStorage";
     const vec = v.vector_storage || "NanoVectorDBStorage";
-    if (g === "MemgraphStorage" && vec === "NanoVectorDBStorage") $("sel-storage_bundle").value = "lite";
-    else if (g === "Neo4JStorage" && vec === "QdrantVectorDBStorage") $("sel-storage_bundle").value = "scale";
-    else $("sel-storage_bundle").value = "custom";
+    $("sel-storage_bundle").value = resolveStorageBundle(g, vec);
 
     applyDropdownUi("extract_llm", false);
     applyDropdownUi("query_llm", false);
@@ -885,8 +1137,14 @@
   function applyStorageBundleUi(writeToFields) {
     const mode = $("sel-storage_bundle").value;
     const desc = $("desc-storage_bundle");
-    if (mode === "lite") {
-      desc.textContent = "默认轻量组合：Memgraph 内存图库 + NanoVectorDB 本地落盘，仅需 2 个容器，内存占用最低。";
+    if (mode === "zero") {
+      desc.textContent = "极简零容器组合：本地 NetworkX GraphML 图谱 + NanoVectorDB 向量落盘，无需 Docker 或任何外部数据库，开箱即用。";
+      if (writeToFields) {
+        setVal("f-graph_storage", "NetworkXStorage");
+        setVal("f-vector_storage", "NanoVectorDBStorage");
+      }
+    } else if (mode === "lite") {
+      desc.textContent = "轻量图库组合：Memgraph 内存图库 + NanoVectorDB 本地落盘，支持只读 Cypher 查询（需 docker compose --profile memgraph 启动）。";
       if (writeToFields) {
         setVal("f-graph_storage", "MemgraphStorage");
         setVal("f-vector_storage", "NanoVectorDBStorage");
@@ -901,6 +1159,7 @@
       desc.textContent = "已在「高级配置」中分别指定图数据库与向量存储引擎。";
       if (writeToFields) $("advanced-panel").open = true;
     }
+    updateCypherStorageNotice();
   }
 
   function renderSecretBadges() {
@@ -1069,9 +1328,21 @@
     document.querySelectorAll(".view-tab, #btn-open-settings").forEach((el) => {
       el.onclick = () => switchView(el.dataset.view);
     });
-    $("btn-menu").onclick = () => $("sidebar").classList.toggle("open");
+    $("btn-menu").onclick = () => setDrawerOpen(!$("sidebar").classList.contains("open"));
+    if ($("sidebar-backdrop")) {
+      $("sidebar-backdrop").onclick = () => setDrawerOpen(false);
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+        const insp = $("graph-inspector");
+        if (insp) insp.classList.remove("open");
+      }
+    });
+
     $("btn-refresh-books").onclick = loadBooks;
     $("btn-new-session").onclick = () => {
+      stopStreaming();
       state.activeSessionId = null;
       state.messages = [];
       renderSessions();
@@ -1080,6 +1351,10 @@
     };
 
     $("btn-send").onclick = () => sendChat();
+    if ($("btn-stop")) {
+      $("btn-stop").onclick = stopStreaming;
+    }
+    $("chat-input").oninput = autoResizeInput;
     $("chat-input").onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -1096,6 +1371,12 @@
     $("graph-search").onkeydown = (e) => {
       if (e.key === "Enter") searchSubgraph($("graph-search").value.trim());
     };
+    if ($("btn-graph-zoom-in")) $("btn-graph-zoom-in").onclick = () => zoomGraph(1.25);
+    if ($("btn-graph-zoom-out")) $("btn-graph-zoom-out").onclick = () => zoomGraph(0.8);
+    if ($("btn-graph-fit")) $("btn-graph-fit").onclick = fitGraph;
+    if ($("btn-insp-close")) {
+      $("btn-insp-close").onclick = () => $("graph-inspector").classList.remove("open");
+    }
     $("btn-insp-expand").onclick = () => {
       if (state.selectedNode) searchSubgraph(state.selectedNode.id);
     };
@@ -1157,6 +1438,16 @@
       $("sel-" + kind).onchange = () => applyDropdownUi(kind, true);
     }
     $("sel-storage_bundle").onchange = () => applyStorageBundleUi(true);
+    const syncBundleFromEngines = () => {
+      $("sel-storage_bundle").value = resolveStorageBundle(
+        getVal("f-graph_storage"),
+        getVal("f-vector_storage")
+      );
+      applyStorageBundleUi(false);
+    };
+    if ($("f-graph_storage")) $("f-graph_storage").onchange = syncBundleFromEngines;
+    if ($("f-vector_storage")) $("f-vector_storage").onchange = syncBundleFromEngines;
+
     for (const id of ["ocr-opt-i", "ocr-opt-t", "ocr-opt-e"]) {
       $(id).onchange = syncOcrOptionsHidden;
     }

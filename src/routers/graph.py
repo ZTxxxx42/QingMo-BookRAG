@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from config import settings
 from src.graph_view import get_subgraph, get_top_entities
 from src.query import cypher_query_async, graph_stats_async
 from src.runtime import ensure_book_exists, safe_detail
@@ -59,6 +60,11 @@ async def graph_top_endpoint(req: TopEntitiesRequest) -> dict:
 @router.post("/cypher", dependencies=[Depends(require_admin)])
 async def cypher_endpoint(req: CypherRequest) -> dict:
     """直接执行 Cypher 查询（三重防护：管理员鉴权 + 严格只读预检 + 驱动层强制 READ 事务）。"""
+    if settings.graph_storage == "NetworkXStorage":
+        raise HTTPException(
+            status_code=400,
+            detail="当前为零容器本地 NetworkX 图谱模式，不支持 Cypher 查询；如需使用 Cypher，请在配置中心切换至 Memgraph 或 Neo4j 并启动对应容器。",
+        )
     assert_read_only_cypher(req.cypher)
     try:
         rows = await cypher_query_async(req.cypher)

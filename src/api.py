@@ -65,8 +65,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Book → Knowledge Graph API",
-    version="0.2.0",
-    description="基于 LightRAG + Neo4j + BM25 证据补强的书籍知识图谱问答接口",
+    version="1.2.0",
+    description="青墨书斋：基于 LightRAG + NetworkXStorage（零容器默认，可选 Memgraph / Neo4j）+ NanoVectorDB + BM25 证据补强的书籍知识图谱问答接口",
     lifespan=lifespan,
 )
 

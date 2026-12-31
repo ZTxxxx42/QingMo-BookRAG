@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>书阁 · 书籍知识图谱问答助手</title>
+  <title>青墨书斋 · 书籍知识图谱问答工作台</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -15,43 +15,51 @@
 </head>
 <body>
 <div class="shell">
+  <!-- 移动端抽屉遮罩 -->
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
   <!-- 左侧书架与会话栏 -->
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <span class="brand-title">
-        <svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
-        书阁
-      </span>
-      <button class="icon-btn" id="btn-theme" title="切换日间/夜间主题" aria-label="切换主题">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">青</span>
+        <div class="brand-text">
+          <span class="brand-title">青墨书斋</span>
+          <span class="brand-sub">QINGMO BOOKRAG</span>
+        </div>
+      </div>
+      <button class="icon-btn" id="btn-theme" title="切换日间/夜间主题" aria-label="切换日间/夜间主题">
+        <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
       </button>
     </div>
 
     <div class="sidebar-scroll">
-      <div>
+      <div class="upload-section">
         <div class="upload-box" id="upload-box" tabindex="0" role="button" aria-label="上传书籍文件">
-          <svg class="upload-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <strong>上传新书</strong>
+          <div class="upload-icon-wrap" aria-hidden="true">
+            <svg class="upload-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <strong>收录新书</strong>
           <span>拖入或点击导入 PDF / EPUB / DOCX / TXT</span>
           <input type="file" id="upload-input" accept=".pdf,.epub,.docx,.txt,.md" hidden />
         </div>
-        <div id="task-banner" class="task-banner" style="display:none; margin-top:8px;"></div>
+        <div id="task-banner" class="task-banner" style="display:none;"></div>
       </div>
 
-      <div>
+      <div class="side-section">
         <div class="side-group-head">
-          <span>书库</span>
-          <button class="side-action" id="btn-refresh-books">刷新</button>
+          <span>藏书架</span>
+          <button class="side-action" id="btn-refresh-books" type="button">刷新</button>
         </div>
         <ul class="side-list" id="book-list">
           <li class="side-empty">正在加载书库…</li>
         </ul>
       </div>
 
-      <div>
+      <div class="side-section">
         <div class="side-group-head">
-          <span>历史对话</span>
-          <button class="side-action" id="btn-new-session">新对话</button>
+          <span>问答手记</span>
+          <button class="side-action" id="btn-new-session" type="button">新对话</button>
         </div>
         <ul class="side-list" id="session-list">
           <li class="side-empty">选择一本书开始阅读问答</li>
@@ -60,7 +68,10 @@
     </div>
 
     <div class="sidebar-foot">
-      <button class="foot-btn" id="btn-open-settings" data-view="settings">模型与系统设置</button>
+      <button class="foot-btn" id="btn-open-settings" data-view="settings" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>模型与系统设置</span>
+      </button>
     </div>
   </aside>
 
@@ -68,15 +79,19 @@
   <main class="main">
     <header class="topbar">
       <div class="topbar-left">
-        <button class="icon-btn menu-toggle" id="btn-menu" aria-label="打开侧边栏">☰</button>
-        <span class="book-heading" id="active-book-title">尚未选择书籍</span>
-        <span class="book-stat" id="active-book-stat"></span>
+        <button class="icon-btn menu-toggle" id="btn-menu" aria-label="打开侧边栏" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+        </button>
+        <div class="book-title-wrap">
+          <span class="book-heading" id="active-book-title">尚未选择书籍</span>
+          <span class="book-stat" id="active-book-stat"></span>
+        </div>
       </div>
 
       <nav class="view-tabs" aria-label="主视图切换">
-        <button class="view-tab active" data-view="chat">对话问答</button>
-        <button class="view-tab" data-view="graph">知识图谱</button>
-        <button class="view-tab" data-view="settings">配置中心</button>
+        <button class="view-tab active" data-view="chat" type="button">对话问答</button>
+        <button class="view-tab" data-view="graph" type="button">知识图谱</button>
+        <button class="view-tab" data-view="settings" type="button">配置中心</button>
       </nav>
     </header>
 
@@ -85,12 +100,25 @@
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat-inner" id="chat-messages">
           <div class="welcome" id="chat-welcome">
-            <h1>与你的书库对话</h1>
-            <p>从左侧选择已导入的书籍，或直接拖入一本新书。支持知识图谱多跳推理、本地 BM25 深度补强与原文出处溯源。</p>
+            <div class="welcome-eyebrow">
+              <span class="welcome-dot" aria-hidden="true"></span>
+              青墨书斋 · 书籍知识图谱精读
+            </div>
+            <h1>与你的藏书深度对话</h1>
+            <p>从左侧藏书架选择已收录典籍，或拖入一本新书。融合知识图谱多跳推理、本地 BM25 深度证据补强与原文出处溯源，让每一次发问都有据可查。</p>
             <div class="prompts">
-              <button class="prompt-chip" data-prompt="请梳理这本书的核心主线与主要人物关系">梳理核心主线与人物关系</button>
-              <button class="prompt-chip" data-prompt="这本书最关键的三个观点是什么？请给出原文依据">提炼关键观点与原文依据</button>
-              <button class="prompt-chip" data-prompt="请按时间顺序总结书中的重要转折事件">按时间线总结重要转折</button>
+              <button class="prompt-card prompt-chip" data-prompt="请梳理这本书的核心主线与主要人物关系" type="button">
+                <span class="prompt-card-title">脉络与人物图谱</span>
+                <span class="prompt-card-desc">梳理全书叙事主线、关键人物与相互关联</span>
+              </button>
+              <button class="prompt-card prompt-chip" data-prompt="这本书最关键的三个观点是什么？请给出原文依据" type="button">
+                <span class="prompt-card-title">核心观点与原文依据</span>
+                <span class="prompt-card-desc">提炼全书核心命题，并逐条附带章节原文出处</span>
+              </button>
+              <button class="prompt-card prompt-chip" data-prompt="请按时间顺序总结书中的重要转折事件" type="button">
+                <span class="prompt-card-title">时间线与转折事件</span>
+                <span class="prompt-card-desc">按演进脉络串联关键节点与历史转折</span>
+              </button>
             </div>
           </div>
         </div>
@@ -113,7 +141,13 @@
                 <span>深度检索补强</span>
               </label>
             </div>
-            <button class="btn-primary" id="btn-send">发送</button>
+            <div class="composer-actions">
+              <button class="btn-stop" id="btn-stop" type="button" style="display:none;" title="中断当前流式生成">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+                <span>停止生成</span>
+              </button>
+              <button class="btn-primary" id="btn-send" type="button">发送</button>
+            </div>
           </div>
         </div>
       </div>
@@ -123,31 +157,60 @@
     <section class="view" id="view-graph">
       <div class="graph-wrap">
         <div class="graph-toolbar">
-          <input type="text" id="graph-search" placeholder="输入实体名查看关系子图…" />
-          <button class="btn-primary" id="btn-graph-search">查询子图</button>
-          <button class="btn-ghost" id="btn-graph-top">核心实体总览</button>
+          <div class="graph-search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="graph-search" placeholder="输入实体名查看关系子图…" />
+          </div>
+          <button class="btn-primary" id="btn-graph-search" type="button">查询子图</button>
+          <button class="btn-ghost" id="btn-graph-top" type="button">核心实体总览</button>
           <span class="book-stat" id="graph-meta"></span>
         </div>
 
-        <div class="graph-canvas" id="graph-canvas"></div>
+        <div class="graph-stage">
+          <div class="graph-canvas" id="graph-canvas"></div>
 
-        <aside class="graph-inspector" id="graph-inspector">
-          <div class="insp-head">
-            <h3 id="insp-title">实体详情</h3>
-            <span class="entity-type-badge" id="insp-type" style="display:none;"></span>
+          <!-- 浮动画布缩放控制 -->
+          <div class="graph-controls" aria-label="图谱画布控制">
+            <button class="graph-ctrl-btn" id="btn-graph-zoom-in" type="button" title="放大画布" aria-label="放大画布">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button class="graph-ctrl-btn" id="btn-graph-zoom-out" type="button" title="缩小画布" aria-label="缩小画布">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <span class="graph-ctrl-sep" aria-hidden="true"></span>
+            <button class="graph-ctrl-btn" id="btn-graph-fit" type="button" title="适应画布" aria-label="适应画布">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
           </div>
-          <p id="insp-desc"></p>
-          <div style="display:flex; gap:8px;">
-            <button class="btn-primary" id="btn-insp-ask" style="flex:1;">围绕此实体提问</button>
-            <button class="btn-ghost" id="btn-insp-expand">展开邻域</button>
-          </div>
-        </aside>
 
-        <details class="cypher-drawer">
-          <summary>只读 Cypher 查询（面向高级用户）</summary>
+          <!-- 毛玻璃实体检查器 -->
+          <aside class="graph-inspector" id="graph-inspector" aria-label="实体详情面板">
+            <div class="insp-head">
+              <h3 id="insp-title">实体详情</h3>
+              <button class="icon-btn insp-close" id="btn-insp-close" type="button" aria-label="关闭实体详情">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="insp-badges">
+              <span class="entity-type-badge" id="insp-type" style="display:none;"></span>
+              <span class="entity-degree-badge" id="insp-degree" style="display:none;"></span>
+            </div>
+            <p id="insp-desc"></p>
+            <div class="insp-actions">
+              <button class="btn-primary" id="btn-insp-ask" type="button">围绕此实体提问</button>
+              <button class="btn-ghost" id="btn-insp-expand" type="button">展开邻域</button>
+            </div>
+          </aside>
+        </div>
+
+        <details class="cypher-drawer" id="cypher-drawer">
+          <summary>只读 Cypher 查询（面向高级用户 · Memgraph / Neo4j）</summary>
+          <div class="cypher-nx-note" id="cypher-nx-note" style="display:none;">
+            当前为零容器本地 NetworkX 图谱模式；如需运行 Cypher 查询，可在配置中心切换为 Memgraph 或 Neo4j。
+          </div>
           <div class="cypher-row">
             <input type="text" id="cypher-input" value="MATCH (n)-[r]->(m) RETURN n.entity_id, type(r), m.entity_id LIMIT 20" />
-            <button class="btn-ghost" id="btn-cypher-run">执行只读查询</button>
+            <button class="btn-ghost" id="btn-cypher-run" type="button">执行只读查询</button>
           </div>
           <pre class="cypher-out" id="cypher-out" style="display:none;"></pre>
         </details>
@@ -159,6 +222,7 @@
       <div class="settings-scroll">
         <div class="settings-inner">
           <div class="settings-header">
+            <span class="settings-kicker">QINGMO STUDIO</span>
             <h1>配置中心</h1>
             <p>通过下拉菜单快速切换模型、解析引擎与存储模式。非敏感配置写入 config.yaml 且大多数改动保存后立即热生效；所有 API Key 仅保存在本机 .env 文件中，绝不写入共享配置。</p>
           </div>
@@ -193,7 +257,7 @@
                 <div class="key-line" id="keywrap-extract_llm">
                   <input type="password" id="s-llm_api_key" class="key-input" placeholder="粘贴抽取模型 API Key（留空保持不变）" autocomplete="new-password" />
                   <span class="status-pill warn" id="st-llm_api_key">未填写</span>
-                  <button class="btn-ghost" data-test="extract_llm">测试连通性</button>
+                  <button class="btn-ghost" data-test="extract_llm" type="button">测试连通性</button>
                 </div>
                 <div class="test-msg" id="tm-extract_llm"></div>
               </div>
@@ -211,10 +275,10 @@
                 <div class="key-line" id="keywrap-query_llm">
                   <input type="password" id="s-query_llm_api_key" class="key-input" placeholder="粘贴问答模型 API Key（留空保持不变）" autocomplete="new-password" />
                   <span class="status-pill warn" id="st-query_llm_api_key">未填写</span>
-                  <button class="btn-ghost" data-test="query_llm">测试连通性</button>
+                  <button class="btn-ghost" data-test="query_llm" type="button">测试连通性</button>
                 </div>
                 <div class="key-line" id="localtest-query_llm" style="display:none;">
-                  <button class="btn-ghost" data-test="query_llm">测试连通性</button>
+                  <button class="btn-ghost" data-test="query_llm" type="button">测试连通性</button>
                 </div>
                 <div class="test-msg" id="tm-query_llm"></div>
               </div>
@@ -232,10 +296,10 @@
                 <div class="key-line" id="keywrap-embedding">
                   <input type="password" id="s-embedding_api_key" class="key-input" placeholder="粘贴 Embedding API Key（留空保持不变）" autocomplete="new-password" />
                   <span class="status-pill warn" id="st-embedding_api_key">未填写</span>
-                  <button class="btn-ghost" data-test="embedding">测试连通性</button>
+                  <button class="btn-ghost" data-test="embedding" type="button">测试连通性</button>
                 </div>
                 <div class="key-line" id="localtest-embedding" style="display:none;">
-                  <button class="btn-ghost" data-test="embedding">测试连通性</button>
+                  <button class="btn-ghost" data-test="embedding" type="button">测试连通性</button>
                 </div>
                 <div class="test-msg" id="tm-embedding"></div>
               </div>
@@ -253,7 +317,7 @@
                 <div class="key-line" id="keywrap-rerank">
                   <input type="password" id="s-rerank_api_key" class="key-input" placeholder="粘贴 Rerank API Key（留空保持不变）" autocomplete="new-password" />
                   <span class="status-pill warn" id="st-rerank_api_key">未填写</span>
-                  <button class="btn-ghost" data-test="rerank">测试连通性</button>
+                  <button class="btn-ghost" data-test="rerank" type="button">测试连通性</button>
                 </div>
                 <div class="test-msg" id="tm-rerank"></div>
               </div>
@@ -269,7 +333,7 @@
                 <select id="sel-ocr" class="cfg-select"></select>
                 <div class="cfg-desc" id="desc-ocr"></div>
                 <div class="key-line">
-                  <button class="btn-ghost" data-test="ocr">测试连通性</button>
+                  <button class="btn-ghost" data-test="ocr" type="button">测试连通性</button>
                 </div>
                 <div class="test-msg" id="tm-ocr"></div>
               </div>
@@ -279,18 +343,19 @@
             <div class="cfg-row">
               <div class="cfg-label">
                 <strong>存储架构收敛</strong>
-                <span>默认推荐 2 容器轻量组合，大书库可一键切换扩展模式</span>
+                <span>默认零容器开箱即用，需要 Cypher 查询或百万级集群可一键切换</span>
               </div>
               <div class="cfg-controls">
                 <select id="sel-storage_bundle" class="cfg-select">
-                  <option value="lite">轻量本地模式（Memgraph + NanoVectorDB，推荐 · 仅 2 容器）</option>
-                  <option value="scale">扩展集群模式（Neo4j + Qdrant，适合百万级分块）</option>
+                  <option value="zero">极简零容器模式（NetworkX + NanoVectorDB，默认推荐 · 无需任何外部容器）</option>
+                  <option value="lite">轻量图库模式（Memgraph + NanoVectorDB · 支持 Cypher 查询）</option>
+                  <option value="scale">扩展集群模式（Neo4j + Qdrant · 适合百万级分块）</option>
                   <option value="custom">自定义存储组合（在下方高级配置中分别指定）</option>
                 </select>
-                <div class="cfg-desc" id="desc-storage_bundle">默认采用 Memgraph 内存图库与本地 NanoVectorDB 向量落盘，省内存且免维护独立向量服务。</div>
+                <div class="cfg-desc" id="desc-storage_bundle">默认采用本地 NetworkX GraphML 图谱与 NanoVectorDB 向量落盘，零外部容器即可完整运行。</div>
                 <div class="key-line">
-                  <button class="btn-ghost" data-test="graph">测试图数据库</button>
-                  <button class="btn-ghost" data-test="vector">测试向量存储</button>
+                  <button class="btn-ghost" data-test="graph" type="button">测试图数据库</button>
+                  <button class="btn-ghost" data-test="vector" type="button">测试向量存储</button>
                 </div>
                 <div class="test-msg" id="tm-storage"></div>
               </div>
@@ -387,6 +452,7 @@
                   <div class="adv-field">
                     <label for="f-graph_storage">图数据库引擎</label>
                     <select id="f-graph_storage">
+                      <option value="NetworkXStorage">NetworkXStorage（本地零容器 GraphML）</option>
                       <option value="MemgraphStorage">MemgraphStorage（轻量内存图库）</option>
                       <option value="Neo4JStorage">Neo4JStorage（经典图库）</option>
                     </select>
@@ -502,7 +568,7 @@
 
       <div class="save-bar">
         <span class="save-note" id="save-note">配置写入 config.yaml，密钥仅写入本机 .env，绝大多数改动保存后立即热生效（无需重启）</span>
-        <button class="btn-primary" id="btn-save-config">保存配置</button>
+        <button class="btn-primary" id="btn-save-config" type="button">保存配置</button>
       </div>
     </section>
   </main>

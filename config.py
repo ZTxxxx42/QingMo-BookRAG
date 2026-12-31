@@ -28,12 +28,22 @@ os.environ["no_proxy"] = _no_proxy
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data" / "books"
-_CONFIG_YAML = PROJECT_ROOT / "config.yaml"
+
+
+def _resolve_config_yaml() -> Path:
+    raw = (os.getenv("CONFIG_YAML_PATH") or "").strip()
+    if not raw:
+        return PROJECT_ROOT / "config.yaml"
+    p = Path(raw)
+    return p if p.is_absolute() else PROJECT_ROOT / p
+
+
+_CONFIG_YAML = _resolve_config_yaml()
 
 
 def _load_yaml() -> dict:
     """读 config.yaml（若存在）→ dict；不存在或解析失败返回空 dict。"""
-    if not _CONFIG_YAML.exists():
+    if not _CONFIG_YAML.exists() or not _CONFIG_YAML.is_file():
         return {}
     try:
         with _CONFIG_YAML.open("r", encoding="utf-8") as f:
@@ -98,7 +108,7 @@ class Settings:
     enable_rerank: bool = field(default_factory=lambda: _cfg("ENABLE_RERANK", "enable_rerank", True, bool))
 
     # --- 存储层收敛配置（图数据库 + 向量存储）---
-    graph_storage: str = field(default_factory=lambda: _cfg("GRAPH_STORAGE", "graph_storage", "MemgraphStorage"))
+    graph_storage: str = field(default_factory=lambda: _cfg("GRAPH_STORAGE", "graph_storage", "NetworkXStorage"))
     vector_storage: str = field(default_factory=lambda: _cfg("VECTOR_STORAGE", "vector_storage", "NanoVectorDBStorage"))
 
     # --- 向量库：Qdrant（可选，vector_storage=QdrantVectorDBStorage 时生效）---
@@ -402,6 +412,7 @@ def save_config_updates(updates: dict) -> dict:
             needs_restart = True
         saved.append(name)
 
+    _CONFIG_YAML.parent.mkdir(parents=True, exist_ok=True)
     with _CONFIG_YAML.open("w", encoding="utf-8") as f:
         yaml.safe_dump(existing, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
 

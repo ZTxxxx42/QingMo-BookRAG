@@ -1,20 +1,21 @@
-# 收敛后的 Docker Compose 编排：
-# 默认启动（docker compose up -d）仅拉起 2 个轻量容器：
-#   1) memgraph（轻量 C++ 内存图引擎，Bolt/Cypher 兼容，开箱支持 Cypher 查询）
-#   2) app（FastAPI + 本地零容器 NanoVectorDB + SQLite 会话/任务 + SQLite FTS5 BM25）
+# 收敛后的 Docker Compose 编排（真·零外部容器默认）：
+# 默认启动（docker compose up -d）仅拉起 1 个轻量主容器：
+#   1) app（FastAPI + 本地 NetworkXStorage GraphML 图谱 + 本地 NanoVectorDB + SQLite WAL 会话/任务 + FTS5 BM25）
 #
 # 按需启用可选组件（通过 --profile）：
-#   - 本地 Ollama 答复模型：   docker compose --profile ollama up -d
-#   - Docling GPU PDF 解析：   docker compose --profile docling up -d
-#   - 独立 Qdrant 向量库：     docker compose --profile qdrant up -d
-#   - 传统 Neo4j 图数据库：    docker compose --profile neo4j up -d
+#   - Memgraph 内存图引擎（支持 Cypher）： docker compose --profile memgraph up -d
+#   - 传统 Neo4j 图数据库（超大书库）：    docker compose --profile neo4j up -d
 #     （宿主机映射 17687 避免与 memgraph 7687 冲突；容器内地址为 bolt://neo4j:7687）
+#   - 独立 Qdrant 向量库：                 docker compose --profile qdrant up -d
+#   - 本地 Ollama 答复模型：               docker compose --profile ollama up -d
+#   - Docling GPU PDF 解析：               docker compose --profile docling up -d
 
 services:
-  # ============ 默认图数据库：Memgraph（轻量 C++ 内存图，Bolt/Cypher 兼容）============
+  # ============ 可选图数据库：Memgraph（轻量 C++ 内存图，Bolt/Cypher 兼容，--profile memgraph）============
   memgraph:
     image: memgraph/memgraph-mage:latest
     container_name: bookgraph-memgraph
+    profiles: ["memgraph"]
     ports:
       - "7687:7687"   # Bolt（与 Neo4j 同协议）
       - "7444:7444"   # 日志/监控
@@ -116,21 +117,20 @@ services:
     env_file:
       - .env
     environment:
+      # 目录级挂载配置路径，避免宿主机无 config.yaml 时 Docker 自动创建同名目录
+      CONFIG_YAML_PATH: /app/config/config.yaml
       # 仅作未配置 config.yaml 时的容器内回退默认值；用户在 /settings 写入 config.yaml 后以 config.yaml 为准
       NEO4J_URI: ${NEO4J_URI:-bolt://memgraph:7687}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       DOCLING_ENDPOINT: ${DOCLING_ENDPOINT:-http://docling:5001}
       HOST: "0.0.0.0"
       PORT: "8010"
-    depends_on:
-      memgraph:
-        condition: service_started
     volumes:
-      - ./rag_storage:/app/rag_storage     # KV + 本地 NanoVectorDB + BM25 索引
+      - ./rag_storage:/app/rag_storage     # KV + 本地 NetworkX GraphML + NanoVectorDB + BM25 索引
       - ./data:/app/data                   # 书籍文件
       - ./logs:/app/logs                   # 轮转日志
       - ./sessions:/app/sessions           # SQLite 会话与异步导入任务持久化
-      - ./config.yaml:/app/config.yaml     # 配置中心持久化（建议先 cp config.example.yaml config.yaml）
+      - ./.qingmo_config:/app/config       # 配置中心持久化目录（自动生成 config.yaml，无单文件挂载陷阱）
     restart: unless-stopped
 
 volumes:

@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
 from config import settings
@@ -833,8 +834,55 @@ def cypher_query(cypher: str, book: str | None = None) -> list[dict]:
     return run_read_cypher_sync(cypher)
 
 
+def _networkx_graph_stats(book: str | None = None) -> dict:
+    """从本地 NetworkX GraphML 文件统计节点与关系数量（零容器模式，不触碰 Bolt）。"""
+    import networkx as nx
+
+    def _count_file(graphml_path: Path) -> tuple[int, int]:
+        if not graphml_path.exists() or not graphml_path.is_file():
+            return 0, 0
+        try:
+            g = nx.read_graphml(graphml_path)
+            return g.number_of_nodes(), g.number_of_edges()
+        except Exception as e:
+            logger.warning("读取 GraphML 统计失败 (%s): %r", graphml_path, e)
+            return 0, 0
+
+    if book:
+        nodes, rels = _count_file(
+            settings.working_dir / book / "graph_chunk_entity_relation.graphml"
+        )
+        return {
+            "node_counts_by_label": {book: nodes},
+            "total_nodes": nodes,
+            "total_relationships": rels,
+        }
+
+    node_counts: dict[str, int] = {}
+    total_rels = 0
+    if settings.working_dir.exists():
+        for sub in sorted(settings.working_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            gpath = sub / "graph_chunk_entity_relation.graphml"
+            if not gpath.exists():
+                continue
+            n_cnt, e_cnt = _count_file(gpath)
+            node_counts[sub.name] = n_cnt
+            total_rels += e_cnt
+
+    return {
+        "node_counts_by_label": node_counts,
+        "total_nodes": sum(node_counts.values()),
+        "total_relationships": total_rels,
+    }
+
+
 async def graph_stats_async(book: str | None = None) -> dict:
-    """异步查看图谱统计。"""
+    """异步查看图谱统计（自动适配 NetworkXStorage 本地 GraphML 与 Bolt 图库）。"""
+    if settings.graph_storage == "NetworkXStorage":
+        return await asyncio.to_thread(_networkx_graph_stats, book)
+
     if book:
         label = book.replace("`", "``")
         records = await run_read_cypher(f"MATCH (n:`{label}`) RETURN count(n) AS c")
@@ -868,7 +916,10 @@ async def graph_stats_async(book: str | None = None) -> dict:
 
 
 def graph_stats(book: str | None = None) -> dict:
-    """同步图谱统计（供 CLI 兼容调用）。"""
+    """同步图谱统计（供 CLI 兼容调用，自动适配 NetworkXStorage 与 Bolt 图库）。"""
+    if settings.graph_storage == "NetworkXStorage":
+        return _networkx_graph_stats(book)
+
     if book:
         label = book.replace("`", "``")
         records = run_read_cypher_sync(f"MATCH (n:`{label}`) RETURN count(n) AS c")

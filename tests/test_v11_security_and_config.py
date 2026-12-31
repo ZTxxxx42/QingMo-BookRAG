@@ -170,6 +170,7 @@ def test_admin_auth_enforcement_and_open_mode(
 ) -> None:
     """ADMIN_API_TOKEN 开启时拦截未鉴权写/管理端点，支持 X-Admin-Token 与 Bearer；关闭时开放。"""
     monkeypatch.setattr(config, "_CONFIG_YAML", tmp_path / "config.yaml")
+    monkeypatch.setattr(config.settings, "graph_storage", "MemgraphStorage")
     monkeypatch.setattr("src.routers.config.reload_runtime_state", AsyncMock())
     monkeypatch.setattr(
         "src.routers.graph.cypher_query_async",
@@ -372,8 +373,11 @@ def test_web_ingest_routes_reject_path_traversal(
 # ---------- 5. Cypher 严格只读护栏（CALL / 分号 / 管理指令） ----------
 
 
-def test_cypher_rejects_call_semicolon_and_admin_keywords(client: TestClient) -> None:
+def test_cypher_rejects_call_semicolon_and_admin_keywords(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Cypher 端点必须拦截 CALL 过程调用、分号多语句及管理关键字。"""
+    monkeypatch.setattr(config.settings, "graph_storage", "MemgraphStorage")
     blocked = [
         "CALL db.labels()",
         "CALL mg.procedures() YIELD name RETURN name",

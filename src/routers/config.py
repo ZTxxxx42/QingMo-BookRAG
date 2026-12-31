@@ -348,16 +348,22 @@ MODEL_PRESETS = {
     "storage": {
         "graph": [
             {
+                "id": "NetworkXStorage",
+                "name": "本地 NetworkX 图谱（默认 · 零容器开箱）",
+                "badge": "默认 · 零容器",
+                "desc": "图谱以 GraphML 随书落盘 rag_storage/<book>/，本地与单容器零外部依赖开箱即用。",
+            },
+            {
                 "id": "MemgraphStorage",
-                "name": "Memgraph（收敛推荐）",
-                "badge": "C++ 内存引擎 · 省 70% 内存",
-                "desc": "原生兼容 Cypher 与 Bolt 协议，秒级启动，单机百本书图谱性能远超 JVM 引擎。",
+                "name": "Memgraph 内存图库（支持 Cypher · --profile memgraph）",
+                "badge": "C++ 内存引擎 · 支持 Cypher",
+                "desc": "原生兼容 Cypher 与 Bolt 协议，秒级启动，适合需要 Cypher 查询与高性能遍历的场景。",
             },
             {
                 "id": "Neo4JStorage",
-                "name": "Neo4j（经典大图）",
+                "name": "Neo4j 图数据库（超大书库 · --profile neo4j）",
                 "badge": "磁盘溢出 · 生态最全",
-                "desc": "适合超大语料库超出物理内存的场景（需 --profile neo4j 启动）。",
+                "desc": "适合超大语料库超出物理内存的场景（需 --profile neo4j 启动，宿主机端口 17687）。",
             },
         ],
         "vector": [
@@ -509,6 +515,19 @@ async def test_connection_endpoint(req: TestConnectionRequest):
             }
 
         if req.target == "graph":
+            if (req.engine or settings.graph_storage) == "NetworkXStorage":
+                import networkx  # noqa: F401
+
+                settings.working_dir.mkdir(parents=True, exist_ok=True)
+                probe = settings.working_dir / ".nx_write_probe"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink(missing_ok=True)
+                return {
+                    "ok": True,
+                    "latency_ms": 1,
+                    "detail": "本地 NetworkX 图谱零容器模式就绪（GraphML 落盘，无需外部图库）",
+                }
+
             from neo4j import AsyncGraphDatabase
 
             uri = req.uri or settings.neo4j_uri
